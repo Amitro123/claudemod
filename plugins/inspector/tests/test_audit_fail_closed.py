@@ -310,3 +310,62 @@ def test_a_write_after_a_cut_off_last_line_does_not_glue_onto_it(tmp_path):
         recs, damaged = B.scan_records(f)
     assert {r["key"] for r in recs if r["type"] == "fact"} == {"git.x", "git.next"}
     assert len(damaged) == 1, "only the cut-off line is damaged; the new fact is on a line of its own"
+
+
+# ---- F1's siblings: every probe in context.py that turned a failed command into an empty result ------------
+
+PROBES = {
+    # the git subcommand (and a word in its arguments that picks the probe) -> the key that must be unknown
+    "branch list": (("for-each-ref", "refs/heads/"), "branches"),
+    "worktree list": (("worktree", "list"), "worktrees"),
+    "log of the base": (("log", "--first-parent"), "base_commits"),
+    "ignored folders": (("status", "--ignored=matching"), "ignored_folders"),
+    "tracked files for ado": (("ls-files", "*.yml"), "azure_devops"),
+}
+
+
+@pytest.mark.parametrize("name", PROBES)
+def test_a_failed_probe_is_unknown_and_named_not_empty(repo, monkeypatch, name):
+    (subcmd, key) = PROBES[name]
+    real = C.git
+
+    def fake(r, *args, **kw):
+        return (128, "") if args[:1] == subcmd[:1] and all(s in args for s in subcmd[1:]) else real(r, *args, **kw)
+    git_in(repo, "remote", "add", "origin", str(repo))
+    git_in(repo, "fetch", "-q", "origin")
+    monkeypatch.setattr(C, "git", fake)
+    d = C.collect(repo, "2000-01-01", 24, "main", network=False, auth=False)
+    assert d[key] is None, f"{key} must be unknown (null), not []"
+    assert any(subcmd[0] in e for e in d["incomplete"]), d["incomplete"]
+
+
+def test_a_failed_log_of_one_branch_leaves_its_window_count_unknown(repo, monkeypatch):
+    real = C.git
+
+    def fake(r, *args, **kw):
+        return (128, "") if args[:1] == ("log",) and "main" in args else real(r, *args, **kw)
+    monkeypatch.setattr(C, "git", fake)
+    d = C.collect(repo, "2000-01-01", 24, "main", network=False, auth=False)
+    assert d["branches"][0]["commits_in_window"] is None
+    assert any("log" in e for e in d["incomplete"])
+
+
+def test_a_healthy_collection_has_nothing_incomplete(repo):
+    d = C.collect(repo, "2000-01-01", 24, "main", network=False, auth=False)
+    assert d["incomplete"] == []
+    assert d["branches"] and d["worktrees"] and d["base_commits"] is not None
+
+
+def test_ado_files_that_cannot_be_read_are_counted(repo, monkeypatch):
+    (repo / "pipe.yml").write_text("url: https://dev.azure.com/Org/Proj\n")
+    git_in(repo, "add", "-A")
+    git_in(repo, "commit", "-qm", "pipe")
+    real = Path.read_text
+
+    def fake(self, *a, **kw):
+        if self.name == "pipe.yml":
+            raise PermissionError(13, "denied")
+        return real(self, *a, **kw)
+    monkeypatch.setattr(Path, "read_text", fake)
+    d = C.collect(repo, None, 24, "main", network=False, auth=False)
+    assert d["azure_devops"] == [] and any("pipe.yml" in e or "1 file" in e for e in d["incomplete"]), d["incomplete"]

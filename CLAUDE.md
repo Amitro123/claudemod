@@ -44,6 +44,10 @@ Each rule is marked:
 
 ## Pull requests
 
+- **[review] A file with a required copy.** `plugins/inspector/skills/audit/scripts/board.py` and
+  `plugins/retro/skills/board/scripts/board.py` must be identical (a retro test checks). Change retro's, copy it
+  over the other, and run both suites (`plugins/inspector/tests`, `plugins/retro/tests`) before the commit.
+
 - **[advisory] One change per PR.** A group of related fixes is one PR; a release is its own PR. Past about 800
   changed lines (tests and docs aside), split it.
 - **[review] A review says what it covered.** A review whose input was cut is not a complete review. The
