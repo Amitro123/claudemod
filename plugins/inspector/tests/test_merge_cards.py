@@ -5,6 +5,8 @@ import json
 import sys
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).parent.parent / "skills" / "inspect" / "scripts"))
 
 import merge_cards  # noqa: E402
@@ -220,7 +222,7 @@ def test_unparsable_where_never_merged(tmp_path, capsys) -> None:
 def test_fields_preserved_byte_for_byte(tmp_path, capsys) -> None:
     odd = lead("a.py:5", "Wörd  with   spacesé and 'quotes' \"x\"", "suspect", probe="line1\nline2", extra={"k": [1, None]})
     _, leads, _, _ = run(tmp_path, capsys, {"1": card(1, odd)}, "1", {"s.json": [lead("z.py:1")]})
-    got = {k: v for k, v in leads[0].items() if k not in ("found_by", "case")}
+    got = {k: v for k, v in leads[0].items() if k not in ("found_by", "case", "id")}   # `id`: the merge's own field (#217 G5)
     assert got == odd
     assert json.dumps(got, sort_keys=True) == json.dumps(odd, sort_keys=True)
 
@@ -248,7 +250,7 @@ def test_lint_findings_printed_not_applied(tmp_path, capsys) -> None:
     sec = lead("a.py:5", level="reproduced", category="security", probe="")
     code, leads, _, cap = run(tmp_path, capsys, {"1": card(1, sec)}, "1")
     assert code == 0 and " | L" in cap.out
-    assert {k: v for k, v in leads[0].items() if k not in ("found_by", "case")} == sec
+    assert {k: v for k, v in leads[0].items() if k not in ("found_by", "case", "id")} == sec
 
 
 def test_parse_where_shapes() -> None:
@@ -418,7 +420,7 @@ def test_distinct_similar_leads_both_reach_the_verifier_chunk(tmp_path, capsys) 
     chunk = chunks(leads)[0]
     assert [x["where"] for x in chunk] == ["cache.py:10", "cache.py:12"]
     for orig, got in zip((TENANT, LOCALE), chunk):  # every field of every kept lead survives
-        assert {k: v for k, v in got.items() if k not in ("case", "possible_duplicate_of")} == orig
+        assert {k: v for k, v in got.items() if k not in ("case", "possible_duplicate_of", "id")} == orig
     assert chunk[0]["possible_duplicate_of"] == ["cache.py:12"] and chunk[1]["possible_duplicate_of"] == ["cache.py:10"]
     assert "cache.py:10" in _dup_section(log) and "cache.py:12" in _dup_section(log)
     verdicts = [{"where": x["where"], "verdict": "REAL"} for x in chunk]
@@ -501,3 +503,102 @@ def test_exact_duplicates_still_merge_when_only_spacing_and_case_differ(tmp_path
     b = lead("a.py:10", "Stops when attempts<limit and drops the Last upload.")
     code, out, log, cap = run(tmp_path, capsys, {"1": card(1, a, b)}, "1")
     assert code == 0 and len(out) == 1 and out[0]["merged_from"] == ["a.py:10"]
+
+
+# ---- #217 G5: lead ids, and the investigators' leads files ---------------------------------------------------------------
+
+def leads_files(tmp_path, **files) -> list[str]:
+    out = []
+    for name, data in files.items():
+        p = tmp_path / f"{name}.json"
+        p.write_text(json.dumps(data), encoding="utf-8")
+        out.append(str(p))
+    return out
+
+
+def merge_leads(tmp_path, capsys, paths, *extra):
+    out, log = tmp_path / "leads.json", tmp_path / "dedupe.md"
+    code = merge_cards.main(["--leads", *paths, "--out", str(out), "--log", str(log), *extra])
+    cap = capsys.readouterr()
+    return code, (json.loads(out.read_text(encoding="utf-8")) if out.exists() else None), log.read_text(encoding="utf-8") if log.exists() else "", cap
+
+
+def test_every_merged_lead_gets_a_stable_id_in_file_order(tmp_path, capsys) -> None:
+    code, leads, _, _ = run(tmp_path, capsys, {"1": card(1, lead("a.py:5"), lead("b.py:9", TEXT_B)), "2": card(2, lead("c.py:1", TEXT_B))}, "1,2")
+    assert code == 0 and [x["id"] for x in leads] == ["L1", "L2", "L3"]
+    (tmp_path / "again").mkdir()
+    _, again, _, _ = run(tmp_path / "again", capsys, {"1": card(1, lead("a.py:5"), lead("b.py:9", TEXT_B)), "2": card(2, lead("c.py:1", TEXT_B))}, "1,2")
+    assert [x["id"] for x in again] == [x["id"] for x in leads]          # the same input numbers the same way
+
+
+def test_an_id_written_by_a_reader_is_replaced_and_kept_as_written(tmp_path, capsys) -> None:
+    _, leads, _, _ = run(tmp_path, capsys, {"1": card(1, lead("a.py:5", id="X9"), lead("b.py:9", TEXT_B, id="L2"))}, "1")
+    assert [x["id"] for x in leads] == ["L1", "L2"]
+    assert leads[0]["id_as_written"] == "X9" and "id_as_written" not in leads[1]
+
+
+def test_a_merged_duplicate_keeps_one_id_and_the_suffixed_leads_each_have_theirs(tmp_path, capsys) -> None:
+    same = {"1": card(1, lead("a.py:5")), "2": card(2, lead("a.py:5"))}
+    _, leads, _, _ = run(tmp_path, capsys, same, "1,2")
+    assert [x["id"] for x in leads] == ["L1"]
+    (tmp_path / "x").mkdir()
+    # same `where`, different defects: both are kept, the `where` gets the lead suffix, and the ids tell them apart
+    _, kept, _, _ = run(tmp_path / "x", capsys, {"1": card(1, lead("a.py:5", TEXT_B), lead("a.py:5", "a different defect entirely about auth tokens expiring"))}, "1")
+    assert [x["where"] for x in kept] == ["a.py:5 [lead 1]", "a.py:5 [lead 2]"] and [x["id"] for x in kept] == ["L1", "L2"]
+
+
+def test_several_investigators_leads_files_merge_with_the_same_rules(tmp_path, capsys) -> None:
+    a, b = leads_files(tmp_path, a=[lead("a.py:5"), lead("b.py:9", TEXT_B)], b=[lead("a.py:5"), lead("c.py:2", TEXT_B)])
+    code, leads, log, cap = merge_leads(tmp_path, capsys, [a, b])
+    assert code == 0
+    assert [x["where"] for x in leads] == ["a.py:5", "b.py:9", "c.py:2"] and [x["id"] for x in leads] == ["L1", "L2", "L3"]
+    assert leads[0]["found_by"] == "investigator-1" and leads[0]["also_found_by"] == ["investigator-2"]
+    assert leads[2]["found_by"] == "investigator-2"
+    assert "raw: 4; merged: 1; final: 3" in cap.out and "investigator-1 a.py:5 + investigator-2 a.py:5 (exact duplicate)" in log
+
+
+def test_one_leads_file_is_found_by_the_investigator(tmp_path, capsys) -> None:
+    (a,) = leads_files(tmp_path, a=[lead("a.py:5")])
+    _, leads, _, _ = merge_leads(tmp_path, capsys, [a])
+    assert leads[0]["found_by"] == "investigator" and leads[0]["id"] == "L1"
+
+
+def test_leads_files_and_cards_and_sweeps_merge_together(tmp_path, capsys) -> None:
+    d, sweeps = setup(tmp_path, {"1": card(1, lead("a.py:5"))}, {"s.json": [lead("s.py:1", TEXT_B)]})
+    (inv,) = leads_files(tmp_path, inv=[lead("i.py:3", "the cache never expires entries after a rebuild of the index")])
+    out = tmp_path / "leads.json"
+    code = merge_cards.main(["--cards", str(d), "--expect", "1", "--sweep", *sweeps, "--leads", inv, "--out", str(out)])
+    assert code == 0
+    got = json.loads(out.read_text(encoding="utf-8"))
+    assert [(x["found_by"], x["id"]) for x in got] == [("1", "L1"), ("investigator", "L2"), ("sweeper", "L3")]
+
+
+def test_leads_dedupe_possible_duplicates_and_cap_rules_apply_to_investigator_files(tmp_path, capsys) -> None:
+    a, b = leads_files(tmp_path, a=[lead("a.py:10", TEXT_A)], b=[lead("a.py:12", TEXT_B)])
+    _, leads, log, _ = merge_leads(tmp_path, capsys, [a, b])
+    assert leads[0]["possible_duplicate_of"] == ["a.py:12"] and "within 10 lines" in log
+
+
+@pytest.mark.parametrize("argv, message", [
+    ([], "give --cards with --expect"),
+    (["--cards", "x"], "--cards and --expect go together"),
+    (["--expect", "1", "--leads", "x.json"], "--cards and --expect go together"),
+])
+def test_cards_or_leads_must_be_given_and_cards_go_with_expect(tmp_path, capsys, argv, message) -> None:
+    assert merge_cards.main([*argv, "--out", str(tmp_path / "o.json")]) == 2
+    assert message in capsys.readouterr().err
+
+
+def test_a_bad_leads_file_is_refused_before_anything_is_written(tmp_path, capsys) -> None:
+    bad = tmp_path / "bad.json"
+    bad.write_text('{"not": "an array"}', encoding="utf-8")
+    code, leads, _, cap = merge_leads(tmp_path, capsys, [str(bad)])
+    assert code == 2 and leads is None and "expected an array of leads" in cap.err
+    missing = merge_cards.main(["--leads", str(tmp_path / "nope.json"), "--out", str(tmp_path / "o.json")])
+    assert missing == 2 and not (tmp_path / "o.json").exists()
+
+
+def test_the_help_names_leads(capsys) -> None:
+    with pytest.raises(SystemExit):
+        merge_cards.main(["--help"])
+    assert "--leads" in capsys.readouterr().out

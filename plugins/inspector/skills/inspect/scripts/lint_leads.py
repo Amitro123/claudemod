@@ -6,7 +6,7 @@
 Input: a JSON array of leads, or case cards (their `complete.siblings`), from a file, a folder or
 stdin (`-`). Output, one line per finding: `<where> | <rule id> | <warn|info> | <message>`.
 Exit 0 always, except `--strict` (exit 1 when any warn) and invalid input (exit 2).
-Rules L1-L9: references/labels.md says what each label means.
+Rules L1-L10: references/labels.md says what each label means.
 """
 from __future__ import annotations
 
@@ -151,7 +151,24 @@ def rule_l9(s: dict) -> list[Finding]:
     return [("L9", "warn", "query inside a verified change has no evidence of a completed read-only run with an observed result (probe text or `query_run`); run it read-only or mark the change unverified")]
 
 
-RULES = (rule_l1, rule_l2, rule_l3, rule_l4, rule_l5, rule_l6, rule_l7, rule_l8, rule_l9)
+def rule_l10(s: dict) -> list[Finding]:
+    """A reproduced lead says how its failing input arises and where it ran: a verifier corrected two reproduced leads whose
+    input a normal clone could not produce, or that held on one OS only (#217 G6). Advisory: it names what is missing."""
+    if level_of(s) != "reproduced":
+        return []
+    plat = s.get("platforms")
+    missing = []
+    if not text(s.get("probe_input_source")):
+        missing.append("probe_input_source (who or what controls the failing input, and how it reaches the path: a normal clone, "
+                       "a hand-built file, a flag)")
+    if not (text(plat) or (isinstance(plat, list) and any(text(x) for x in plat))):
+        missing.append("platforms (the OS and interpreter it was run on)")
+    if not missing:
+        return []
+    return [("L10", "warn", "level reproduced but no " + " and no ".join(missing) + "; a verifier re-runs the probe with an input a clone can produce")]
+
+
+RULES = (rule_l1, rule_l2, rule_l3, rule_l4, rule_l5, rule_l6, rule_l7, rule_l8, rule_l9, rule_l10)
 
 
 def lint(lead: dict) -> list[Finding]:

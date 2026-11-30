@@ -75,7 +75,7 @@ def test_a_legacy_card_with_no_saved_probe_merges_exactly_as_before(tmp_path, ca
     code, leads, cap = merged_leads(run, capsys, expect="2")
     assert code == 0
     sib = json.loads((FIXTURE / "cards" / "2.json").read_text(encoding="utf-8"))["complete"]["siblings"][0]
-    assert leads == {"src/retry.py:12": {**sib, "found_by": "2", "case": "#2"}}
+    assert {w: {k: v for k, v in x.items() if k != "id"} for w, x in leads.items()} == {"src/retry.py:12": {**sib, "found_by": "2", "case": "#2"}}
     assert "## Saved probes" not in (run / "dedupe.md").read_text(encoding="utf-8")
     assert "saved probes" not in cap.out
 

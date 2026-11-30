@@ -184,3 +184,58 @@ def test_repair_escapes_fixes_a_windows_path_written_raw(tmp_path, capsys) -> No
     code, m, err = run(tmp_path, capsys, [lead("a.py:1")], raw, "--repair-escapes")
     assert code == 0 and m[0]["verdict"] == "REAL" and "C:\\Users\\amit\\a.py" in m[0]["verifier_evidence"]
     assert "repaired stray backslashes" in err and (tmp_path / "v.json.orig").read_text(encoding="utf-8") == raw
+
+
+# ---- #217 G5: verdicts join on `id` first, `where` second ----------------------------------------------------------------
+
+def test_two_leads_with_one_where_are_told_apart_by_id(tmp_path, capsys) -> None:
+    leads = [lead("a.py:5", id="L1", what="one"), lead("a.py:5", id="L2", what="two")]
+    code, m, err = run(tmp_path, capsys, leads, [verdict("a.py:5", "REAL", id="L2"), verdict("a.py:5", "NOT REAL", id="L1")])
+    assert code == 0 and [(x["id"], x["verdict"]) for x in m] == [("L1", "NOT REAL"), ("L2", "REAL")]
+
+
+def test_an_unmatched_id_or_where_is_named(tmp_path, capsys) -> None:
+    code, m, err = run(tmp_path, capsys, [lead("a.py:5", id="L1")], [verdict("a.py:5", id="L7")])
+    assert code == 2 and m is None and "verdicts match no lead: id L7 (a.py:5)" in err
+    code, _, err = run(tmp_path, capsys, [lead("a.py:5", id="L1")], [verdict("zzz.py:1")])
+    assert code == 2 and "verdicts match no lead: zzz.py:1" in err
+
+
+def test_a_verdict_with_no_id_joins_on_where_as_before(tmp_path, capsys) -> None:
+    code, m, _ = run(tmp_path, capsys, [lead("a.py:5", id="L1"), lead("b.py:1", id="L2")], [verdict("b.py:1", "REAL-LOW")])
+    assert code == 0 and [x["verdict"] for x in m] == ["unverified", "REAL-LOW"]
+
+
+def test_a_verdict_with_no_id_is_refused_when_leads_share_its_where(tmp_path, capsys) -> None:
+    code, m, err = run(tmp_path, capsys, [lead("a.py:5", id="L1"), lead("a.py:5", id="L2")], [verdict("a.py:5")])
+    assert code == 2 and m is None and "names no `id`" in err and "L1, L2" in err
+
+
+def test_a_shared_where_is_still_refused_when_a_lead_has_no_id(tmp_path, capsys) -> None:
+    code, _, err = run(tmp_path, capsys, [lead("a.py:5", id="L1"), lead("a.py:5")], [verdict("a.py:5", id="L1")])
+    assert code == 2 and "two leads share the same where: a.py:5" in err and "give each lead an `id`" in err
+
+
+def test_a_leads_file_with_no_ids_is_named_by_position(tmp_path, capsys) -> None:
+    code, m, _ = run(tmp_path, capsys, [lead("a.py:5"), lead("b.py:1")], [verdict("b.py:1", id="L2"), verdict("a.py:5", "NOT REAL", id="L1")])
+    assert code == 0 and [x["verdict"] for x in m] == ["NOT REAL", "REAL"]
+    code, _, err = run(tmp_path, capsys, [lead("a.py:5"), lead("b.py:1")], [verdict("a.py:5", id="L9")])
+    assert code == 2 and "id L9" in err
+
+
+def test_an_id_and_a_where_that_name_two_leads_are_refused(tmp_path, capsys) -> None:
+    code, _, err = run(tmp_path, capsys, [lead("a.py:5", id="L1"), lead("b.py:1", id="L2")], [verdict("b.py:1", id="L1")])
+    assert code == 2 and "they name two different leads" in err
+
+
+def test_two_different_verdicts_for_one_id_disagree_and_identical_ones_are_fine(tmp_path, capsys) -> None:
+    leads = [lead("a.py:5", id="L1")]
+    code, _, err = run(tmp_path, capsys, leads, [verdict("a.py:5", "REAL", id="L1"), verdict("a.py:5", "NOT REAL", id="L1")])
+    assert code == 2 and "disagree" in err
+    code, m, _ = run(tmp_path, capsys, leads, [verdict("a.py:5", "REAL", id="L1"), verdict("a.py:5", "REAL", id="L1")])
+    assert code == 0 and len(m) == 1
+
+
+def test_two_leads_with_the_same_id_are_refused(tmp_path, capsys) -> None:
+    code, _, err = run(tmp_path, capsys, [lead("a.py:5", id="L1"), lead("b.py:1", id="L1")], [verdict("a.py:5", id="L1")])
+    assert code == 2 and "two leads share the same id: L1" in err

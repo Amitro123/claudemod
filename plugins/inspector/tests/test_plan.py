@@ -880,3 +880,65 @@ def test_the_plan_turns_on_escape_repair_in_both_merges(tmp_path) -> None:
     assert plan(run, "--phase", "verify")[0] == 0
     md = (run / "plan" / "plan.md").read_text(encoding="utf-8")
     assert md.split("merge_verdicts.py", 1)[1].split("\n", 1)[0].rstrip().endswith("--repair-escapes")
+
+
+# ---- #217 G3: --case-file named a path, not a selection ------------------------------------------------------------------
+
+def test_case_file_path_sets_where_the_case_file_is_written(tmp_path) -> None:
+    run = make_run(tmp_path, 2)
+    code, _, err = plan(run, "--case-file-path", str(tmp_path / "out" / "cf.md"))
+    assert code == 0 and err == ""
+    prompt = (run / "plan" / "investigator.prompt.md").read_text(encoding="utf-8")
+    assert (tmp_path / "out" / "cf.md").as_posix() in prompt
+
+
+def test_the_old_case_file_spelling_still_works_and_says_it_was_renamed(tmp_path) -> None:
+    new_run, old_run = make_run(tmp_path / "a", 2), make_run(tmp_path / "b", 2)
+    target = str(tmp_path / "cf.md")
+    code_new, _, err_new = plan(new_run, "--case-file-path", target)
+    code_old, _, err_old = plan(old_run, "--case-file", target)
+    assert code_new == code_old == 0
+    assert err_new == "" and "--case-file is renamed --case-file-path" in err_old and "does not select cases" in err_old
+    read = lambda run, d: (run / "plan" / "investigator.prompt.md").read_text(encoding="utf-8").replace(d.as_posix(), "<d>")
+    assert read(new_run, tmp_path / "a") == read(old_run, tmp_path / "b")
+
+
+def test_help_names_the_path_flag_and_says_it_selects_nothing() -> None:
+    out = subprocess.run([sys.executable, str(PLAN), "--help"], capture_output=True, text=True, encoding="utf-8").stdout
+    assert "--case-file-path" in out and "does not select cases" in out
+
+
+@pytest.mark.parametrize("flag", ["--case-file-path", "--case-file"])
+def test_a_control_character_in_the_path_is_refused_under_either_spelling(tmp_path, flag) -> None:
+    code, _, err = plan(make_run(tmp_path, 1), flag, "a\x01b")
+    assert code == 2 and "--case-file-path has control characters" in err
+
+
+# ---- #217 G5: the verifier prompt lists each lead's id beside its where ----------------------------------------------------
+
+def test_verifier_prompts_list_ids_in_the_order_of_the_wheres(tmp_path) -> None:
+    leads = [{"where": f"src/m{i}.py:{i}", "what": f"lead {i}", "level": "read"} for i in range(1, 4)]
+    run = make_run(tmp_path, 1, leads)
+    assert plan(run, "--phase", "verify")[0] == 0
+    prompt = (run / "plan" / "verifier-1.prompt.md").read_text(encoding="utf-8")
+    assert json.dumps([x["where"] for x in leads]) in prompt
+    assert 'Their ids, in the same order' in prompt and '["L1", "L2", "L3"]' in prompt
+    chunk = json.loads((run / "plan" / "chunk-1.json").read_text(encoding="utf-8"))
+    assert chunk == leads                        # the chunk file stays the leads, verbatim
+
+
+def test_ids_a_merge_wrote_are_the_ones_the_prompt_lists_and_position_names_the_rest(tmp_path) -> None:
+    leads = [{"where": "a.py:1", "what": "x", "level": "read", "id": "L1"}, {"where": "a.py:1 [lead 2]", "what": "y", "level": "read", "id": "L2"},
+             {"where": "b.py:2", "what": "z", "level": "read"}]
+    run = make_run(tmp_path, 1, leads)
+    assert plan(run, "--phase", "verify")[0] == 0
+    assert '["L1", "L2", "L3"]' in (run / "plan" / "verifier-1.prompt.md").read_text(encoding="utf-8")
+
+
+def test_the_ids_follow_the_leads_when_the_docs_questions_reorder_them(tmp_path) -> None:
+    leads = [{"where": "a.py:1", "what": "the tool's --force flag", "level": "read", "needs_host_check": "does --force delete files?"},
+             {"where": "b.py:2", "what": "plain", "level": "read"}]
+    run = make_run(tmp_path, 1, leads)
+    assert plan(run, "--phase", "verify")[0] == 0
+    prompt = (run / "plan" / "verifier-1.prompt.md").read_text(encoding="utf-8")
+    assert json.dumps(["b.py:2", "a.py:1"]) in prompt and '["L2", "L1"]' in prompt      # the host-check lead goes last, with its own id

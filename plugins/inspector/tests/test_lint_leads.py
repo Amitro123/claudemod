@@ -165,3 +165,47 @@ def test_l9_structured_query_run_is_accepted() -> None:
 def test_l9_absent_evidence_warns() -> None:
     assert l9()
     assert l9(probe="")
+
+
+# ---- #217 G6: a reproduced lead says how its input arises and where it ran ---------------------------------------------------
+
+REPRO = {**CLEAN, "level": "reproduced", "impact": {"what": "x", "level": "reproduced"}}
+
+
+def l10(lead) -> list[str]:
+    return [m for r, _, m in L.lint(lead) if r == "L10"]
+
+
+def test_a_reproduced_lead_needs_probe_input_source_and_platforms() -> None:
+    both = l10(REPRO)
+    assert len(both) == 1 and "probe_input_source" in both[0] and "platforms" in both[0]
+    assert "a clone can produce" in both[0]
+
+
+@pytest.mark.parametrize("extra, missing, present", [
+    ({"probe_input_source": "a file name in the repository"}, "platforms", "probe_input_source"),
+    ({"platforms": "Linux, Python 3.12"}, "probe_input_source", "platforms"),
+    ({"platforms": ["Windows 11", "Linux"]}, "probe_input_source", "platforms"),
+])
+def test_one_missing_field_is_named_alone(extra, missing, present) -> None:
+    (msg,) = l10({**REPRO, **extra})
+    assert missing in msg and present not in msg
+
+
+@pytest.mark.parametrize("extra", [{"probe_input_source": "", "platforms": "Linux"}, {"probe_input_source": "x", "platforms": []},
+                                   {"probe_input_source": "x", "platforms": [""]}, {"probe_input_source": None, "platforms": None},
+                                   {"probe_input_source": ["a list"], "platforms": "Linux"}])
+def test_an_empty_or_malformed_value_counts_as_missing(extra) -> None:
+    assert l10({**REPRO, **extra})
+
+
+def test_both_fields_present_is_quiet_and_other_levels_are_not_asked() -> None:
+    assert l10({**REPRO, "probe_input_source": "a repo file name", "platforms": "Linux, Python 3.12"}) == []
+    for level in ("read", "suspect", "unverified", "inferred", ""):
+        assert l10({**CLEAN, "level": level}) == [], level
+    # a level written with a qualifier is still reproduced (level_of reads its first word), so it is asked too
+    assert l10({**REPRO, "level": "Reproduced (on a copy of the function)"})
+
+
+def test_the_finding_is_a_warning_with_its_rule_id() -> None:
+    assert [(r, sev) for r, sev, _ in L.lint(REPRO) if r == "L10"] == [("L10", "warn")]
