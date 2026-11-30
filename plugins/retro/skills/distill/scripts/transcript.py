@@ -12,6 +12,7 @@ Stdlib only, so the scripts run wherever Python 3.9+ does (Claude Code, Cursor, 
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -79,6 +80,7 @@ class Session:
     start: str | None = None
     end: str | None = None
     notes: list[str] = field(default_factory=list)
+    skipped_lines: int = 0  # transcript lines that could not be read (not JSON, or not an object)
 
 
 def _text_of(content) -> str:
@@ -107,6 +109,9 @@ def _is_meta_prompt(text: str) -> bool:
     return not t or t.startswith(("<system-reminder", "<local-command", "<command-", "Caveat:"))
 
 
+_SKIPPED = [0]  # lines _rows could not read since load() began; the scripts read one session at a time
+
+
 def _rows(path: Path) -> list[dict]:
     rows = []
     with open(path, encoding="utf-8", errors="replace") as f:
@@ -117,10 +122,39 @@ def _rows(path: Path) -> list[dict]:
             try:
                 r = json.loads(line)
             except json.JSONDecodeError:
+                _SKIPPED[0] += 1
                 continue
             if isinstance(r, dict):
                 rows.append(r)
+            else:
+                _SKIPPED[0] += 1
     return rows
+
+
+PLUGIN_ROOT = Path(__file__).resolve().parents[3]
+
+
+def provenance(root: str | os.PathLike | None = None) -> str:
+    """Which retro produced an output: its version and a hash of its own skill files (SKILL.md, scripts, references).
+
+    A run on a stale installed copy is otherwise invisible in what it printed. No git is needed: the hash is over the
+    files themselves, so it changes whenever one of them does.
+    """
+    base = Path(root) if root else PLUGIN_ROOT
+    try:
+        version = json.loads((base / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8")).get("version") or "unknown"
+    except (OSError, ValueError, AttributeError):
+        version = "unknown"
+    digest = hashlib.sha256()
+    try:
+        files = sorted(p for p in (base / "skills").rglob("*") if p.is_file() and "__pycache__" not in p.parts
+                       and p.suffix.lower() in (".py", ".md", ".json"))
+        for p in files:
+            digest.update(p.relative_to(base).as_posix().encode("utf-8") + b"\0" + p.read_bytes() + b"\0")
+        content = digest.hexdigest()[:12] if files else "unknown"
+    except OSError:
+        content = "unknown"
+    return f"retro {version} (content {content})"
 
 
 def _usage_from_text(text: str) -> tuple[str | None, int | None]:
@@ -402,11 +436,15 @@ def detect(path: Path) -> str:
 def load(path: str | os.PathLike, fmt: str | None = None) -> Session:
     p = Path(path)
     fmt = fmt or detect(p)
+    _SKIPPED[0] = 0
     if fmt == "claude-jsonl":
-        return _load_claude(p)
-    if fmt == "jsonl":
-        return _load_generic_jsonl(p)
-    return _load_text(p)
+        sess = _load_claude(p)
+    elif fmt == "jsonl":
+        sess = _load_generic_jsonl(p)
+    else:
+        sess = _load_text(p)
+    sess.skipped_lines = _SKIPPED[0]
+    return sess
 
 
 def project_slug(cwd: str) -> str:

@@ -454,7 +454,8 @@ def test_a_verifier_that_reads_the_board_first_is_flagged(tmp_path):
 def test_board_skill_passes_the_skill_lint():
     sys.path.insert(0, str(ROOT / "skills" / "distill" / "scripts"))
     import lint_skill as L
-    assert L.lint(ROOT / "skills" / "board") == ([], [])
+    # shipped skills may name a sibling skill of this plugin (a draft may not: see test_retro_coverage.py)
+    assert L.lint(ROOT / "skills" / "board", allow_siblings=True) == ([], [])
     text = (ROOT / "skills" / "board" / "SKILL.md").read_text(encoding="utf-8")
     assert "--max-age" in text and "confirm" in text
 
