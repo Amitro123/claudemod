@@ -369,3 +369,70 @@ def test_ado_files_that_cannot_be_read_are_counted(repo, monkeypatch):
     monkeypatch.setattr(Path, "read_text", fake)
     d = C.collect(repo, None, 24, "main", network=False, auth=False)
     assert d["azure_devops"] == [] and any("pipe.yml" in e or "1 file" in e for e in d["incomplete"]), d["incomplete"]
+
+
+# ---- open item 19: --ref and --range count what they leave out, and a missing blob is a gap -----------------
+
+def history_repo(tmp_path):
+    r = tmp_path / "h"
+    r.mkdir()
+    git_in(r, "init", "-q", "-b", "main")
+    for k, v in (("user.email", "t@example.com"), ("user.name", "T"), ("commit.gpgsign", "false")):
+        git_in(r, "config", k, v)
+    (r / "a.txt").write_text("hello\n")
+    (r / "pic.png").write_bytes(b"\x89PNG")
+    (r / "blob.dat").write_bytes(b"\0" * 64)
+    (r / "big.txt").write_text("x" * 2_000_001)
+    git_in(r, "add", "-A")
+    git_in(r, "commit", "-qm", "files")
+    return r
+
+
+def test_a_ref_scan_counts_what_it_left_out_by_design(tmp_path, capsys):
+    r = history_repo(tmp_path)
+    assert S.main(["--repo", str(r), "--ref", "HEAD", "--json"]) == 0
+    rep = json.loads(capsys.readouterr().out)
+    assert rep["not_scanned"]["excluded"] == {"skipped type": 1, "binary": 1, "over 2 MB": 1}
+    assert rep["complete"] is True
+
+
+def test_a_range_scan_counts_binaries_and_says_what_it_cannot_count(tmp_path, capsys):
+    r = history_repo(tmp_path)
+    assert S.main(["--repo", str(r), "--range", "HEAD", "--json"]) == 0
+    rep = json.loads(capsys.readouterr().out)
+    assert rep["not_scanned"]["excluded"].get("binary") == 1, rep["not_scanned"]
+    assert any("pathspec" in n for n in rep["not_scanned"]["notes"]), "types git filters out are named, not silently absent"
+
+
+def test_a_blob_git_cannot_produce_is_a_gap_not_a_crash(tmp_path, monkeypatch):
+    r = history_repo(tmp_path)
+    real = S.run
+    ghost = "0" * 40
+
+    def fake(repo, *args):
+        out = real(repo, *args)
+        return out + f"100644 blob {ghost}      12\tghost.txt\n" if args[:1] == ("ls-tree",) else out
+    monkeypatch.setattr(S, "run", fake)
+    out, gaps, skipped = [], [], {}
+    S.scan_ref(r, "HEAD", {}, (), out, gaps, skipped)
+    assert [(g["path"], g["reason"]) for g in gaps] == [("ghost.txt", "missing object")]
+    assert [f for f in out if f["path"] == "a.txt"] == [] and skipped, "the other files were still read"
+
+
+# ---- open item 20: the table fails closed when it cannot load the masker -------------------------------------
+
+def test_the_table_refuses_to_run_without_the_masker(tmp_path, monkeypatch, capsys):
+    rows = tmp_path / "rows.json"
+    rows.write_text(json.dumps([ROW]))
+    monkeypatch.setattr(TB, "MASK", None)
+    assert TB.main([str(rows)]) == 2
+    err = capsys.readouterr().err
+    assert "decide.py" in err and "nothing written" in err
+
+
+def test_the_table_runs_without_the_masker_only_when_told_to(tmp_path, monkeypatch, capsys):
+    rows = tmp_path / "rows.json"
+    rows.write_text(json.dumps([ROW]))
+    monkeypatch.setattr(TB, "MASK", None)
+    assert TB.main([str(rows), "--token-shapes-only"]) == 0
+    assert "token shapes only" in capsys.readouterr().err

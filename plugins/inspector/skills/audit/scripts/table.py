@@ -49,7 +49,7 @@ def _load_masker():
         spec.loader.exec_module(mod)
         return mod.mask_secrets
     except Exception as e:  # noqa: BLE001 - any failure to load means no masker, never a crash
-        print(f"warning: {path} not loaded ({type(e).__name__}); only token shapes are checked for secrets", file=sys.stderr)
+        print(f"warning: {path} not loaded ({type(e).__name__})", file=sys.stderr)
         return None
 
 
@@ -205,7 +205,16 @@ def main(argv=None) -> int:
     ap.add_argument("--out")
     ap.add_argument("--show-identities", action="store_true")
     ap.add_argument("--json", action="store_true")
+    ap.add_argument("--token-shapes-only", action="store_true",
+                    help="run without inspect/scripts/decide.py (a partial install): only token shapes are checked for secrets")
     a = ap.parse_args(argv)
+    if MASK is None:
+        if not a.token_shapes_only:
+            print("refused: skills/inspect/scripts/decide.py (the secret masker) could not be loaded, so rows cannot be checked "
+                  "for secrets; nothing written. Install the whole inspector plugin, or pass --token-shapes-only to check "
+                  "token shapes only.", file=sys.stderr)
+            return 2
+        print("warning: token shapes only: no contextual secret rules (Authorization headers, --password, JSON keys, query tokens)", file=sys.stderr)
     rows, verdicts = [], []
     try:
         for f in a.rows:

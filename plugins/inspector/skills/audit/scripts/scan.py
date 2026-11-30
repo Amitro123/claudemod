@@ -143,23 +143,33 @@ def readable(path: str, size: int) -> bool:
     return Path(path).suffix.lower() not in SKIP_EXT and size <= MAX_BYTES
 
 
-def scan_ref(repo: Path, ref: str, secrets, allow, out):
+def scan_ref(repo: Path, ref: str, secrets, allow, out, gaps: list | None = None, skipped: dict | None = None):
+    gaps = [] if gaps is None else gaps
+    skipped = {} if skipped is None else skipped
     listing = run(repo, "ls-tree", "-r", "-l", ref)
     files = []
     for ln in listing.splitlines():
         meta, _, path = ln.partition("\t")
         parts = meta.split()
-        if len(parts) >= 4 and parts[1] == "blob" and parts[3].isdigit() and readable(path, int(parts[3])):
-            files.append((parts[2], path))
+        if len(parts) >= 4 and parts[1] == "blob" and parts[3].isdigit():
+            if readable(path, int(parts[3])):
+                files.append((parts[2], path))
+            else:
+                why = "skipped type" if Path(path).suffix.lower() in SKIP_EXT else "over 2 MB"
+                skipped[why] = skipped.get(why, 0) + 1
     p = subprocess.Popen(["git", *PLAIN_GIT, "-C", str(repo), "cat-file", "--batch"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
     for sha, path in files:
         p.stdin.write((sha + "\n").encode())
         p.stdin.flush()
         header = p.stdout.readline().split()
+        if len(header) < 3 or header[1] == b"missing":      # "<sha> missing": the object is not in this repository
+            gaps.append({"path": path, "where": f"ref:{ref}", "reason": "missing object"})
+            continue
         size = int(header[2])
         data = p.stdout.read(size)
         p.stdout.read(1)
         if b"\0" in data[:8000]:
+            skipped["binary"] = skipped.get("binary", 0) + 1
             continue
         scan_text(path, f"ref:{ref}", data.decode("utf-8", errors="replace"), secrets, allow, out)
     p.stdin.close()
@@ -211,24 +221,28 @@ DIFF_SHAPE = ["--no-color", "--no-ext-diff", "--no-textconv", "--src-prefix=a/",
 SKIP_PATHSPEC = ["--", ".", *[f":(exclude,glob,icase)**/*{e}" for e in sorted(SKIP_EXT)]]
 
 
-def scan_range(repo: Path, rng: str, secrets, allow, out):
+def scan_range(repo: Path, rng: str, secrets, allow, out, skipped: dict | None = None):
+    skipped = {} if skipped is None else skipped
     # Two passes: every commit, merges of two parents by what the merge itself changed (remerge); then merges of
     # three or more parents (an octopus), which remerge shows nothing for, as a dense combined diff, keeping only
     # the lines that are in none of the parents.
     _scan_log(run(repo, "-c", "core.quotePath=true", "log", "-p", *DIFF_SHAPE, f"--diff-merges={_merge_mode(repo)}",
-                  "--format=commit %H", "--unified=0", rng, *SKIP_PATHSPEC), secrets, allow, out)
+                  "--format=commit %H", "--unified=0", rng, *SKIP_PATHSPEC), secrets, allow, out, skipped=skipped)
     _scan_log(run(repo, "-c", "core.quotePath=true", "log", "-p", *DIFF_SHAPE, "--min-parents=3",
-                  "--diff-merges=dense-combined", "--format=commit %H", "--unified=0", rng, *SKIP_PATHSPEC), secrets, allow, out, combined=True)
+                  "--diff-merges=dense-combined", "--format=commit %H", "--unified=0", rng, *SKIP_PATHSPEC), secrets, allow, out, combined=True, skipped=skipped)
 
 
-def _scan_log(text: str, secrets, allow, out, combined: bool = False):
+def _scan_log(text: str, secrets, allow, out, combined: bool = False, skipped: dict | None = None):
     sha, path, buf, nums, n = None, None, [], [], 0
     in_header = False  # between "diff --git" and the first "@@": only there is "+++ " a file name, not an added "++ " line
     cols = 1  # a combined diff has one marker column per parent ("@@@" for two, "@@@@" for three)
 
     def flush():
         # A NUL byte in what the commit added: a real binary, read as text only because of --text.
-        if path and buf and not any("\0" in line for line in buf):
+        if path and buf and any("\0" in line for line in buf):
+            if skipped is not None:
+                skipped["binary"] = skipped.get("binary", 0) + 1
+        elif path and buf:
             scan_text(path, f"commit:{sha[:12]}", "\n".join(buf), secrets, allow, out, line_no=nums)
 
     for ln in text.splitlines():
@@ -327,11 +341,13 @@ def main(argv=None) -> int:
     out: list[dict] = []
     gaps: list[dict] = []
     skipped: dict[str, int] = {}
+    notes: list[str] = []
     if a.ref:
-        scan_ref(repo, a.ref, secrets, allow, out)
+        scan_ref(repo, a.ref, secrets, allow, out, gaps, skipped)
         scope = f"files at {a.ref}"
     elif a.range:
-        scan_range(repo, a.range, secrets, allow, out)
+        scan_range(repo, a.range, secrets, allow, out, skipped)
+        notes.append("file types in SKIP_EXT (images, archives, fonts...) are left out by git's pathspec before the scan sees them, so they are not counted here")
         scope = f"lines added in {a.range}"
     elif a.worktree:
         root = Path(run(repo, "rev-parse", "--show-toplevel").strip())
@@ -353,7 +369,7 @@ def main(argv=None) -> int:
     report = {"scope": scope, "findings": len(out), "by_kind": {f"{k} ({c})": n for (k, c), n in sorted(counts.items())},
               "email_domains": dict(domains.most_common(30)), "items": out[: a.max_findings],
               "omitted": max(0, len(out) - a.max_findings),
-              "complete": not gaps, "not_scanned": {"unreadable": gaps, "excluded": skipped}}
+              "complete": not gaps, "not_scanned": {"unreadable": gaps, "excluded": skipped, "notes": notes}}
     if a.json:
         text = json.dumps(report, ensure_ascii=False, indent=2)
     else:
@@ -365,6 +381,7 @@ def main(argv=None) -> int:
             lines.append(f"{f['kind']}\t{f['class']}\t{f['where']}\t{f['path']}:{f['line']}\t{f['detail']}")
         if report["omitted"]:
             lines.append(f"... {report['omitted']} more (--max-findings)")
+        lines += [f"  note: {n}" for n in notes]
         if skipped:
             lines.append("  left out by design: " + ", ".join(f"{n} {why}" for why, n in sorted(skipped.items())))
         if gaps:
