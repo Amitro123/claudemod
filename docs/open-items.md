@@ -20,7 +20,6 @@ Each item says where it would go (as `/retro:distill` routes a lesson): **check*
 | 15 | One command per phase for a small call budget (#217 G8) | skill (inspector plan) | With the model-router plugin the main conversation gets 2 work calls per prompt; only the collector is addressed, the later scripts are not | `plan.py --run <dir> --next`, fail-closed, with a documented allowlist |
 | 16 | Probes only under `<run>/probes/`, and phase-labelled plan steps (#217 G9) | guidance + test (inspector) | `verifier.md` does not forbid writing `git show ... > /tmp/<name>`; `plan.md` numbers its collect and verify steps in two lists, so grepping numbered lines re-runs earlier steps | Tell agents to write only under `<run>/probes/` or a private `mktemp -d`; label steps `collect-1..n`, `verify-1..n` |
 | 17 | A script that merges the investigators' case files (#217 G10) | skill (inspector) | Several investigators each write a case file; nothing concatenates the cards and recomputes the header counts | `merge_case_files.py` with a test |
-| 21 | The new fail-closed tests have not run on Windows | check (CI) | `test_audit_fail_closed.py`, `test_git_color_matrix.py` and `test_plan_atomic_write.py` were written and run on Linux only. Symlink tests skip without privilege; `os.replace` over an open file and the board's locked handle behave differently there. | Read the `pytest-windows` job of the PR that adds them. |
 
 ## Not checked: needs a machine or a setup this environment doesn't have
 
