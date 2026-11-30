@@ -45,7 +45,7 @@ type Spawned = { id: string; subagentType: string; prompt: string; description: 
 // The engine beneath: git and the checks, the agents the factory starts, its prompts, the commands there are.
 // `fails`: how many non-git commands fail first (setup and checks alike). `worktree`: the stderr of
 // each failing `git worktree add`, in turn. `dirty`: the builder left uncommitted work.
-function engine(on: On, { hold = '', goalRun = true, fails = 0, files = ['package.json', 'node_modules'], pkg = '{"scripts":{"test":"vitest"}}', denyType = false, worktree = [] as string[], dirty = false, commitFails = false, answers = [] as string[], delivers = false, skills = '', keepsGoal = false, planResult = PLAN_APPROVED_FOR_FACTORY, checksOk = 'Run them' as string | null, missing = [] as string[], noRepo = false, stagedNew = [] as string[], committedNew = [] as string[], historyFails = false, historyOut = null as string | null, holdAsk = false, baseGone = false, branch = '', changedFiles = '', outputs = {} as Record<string, { exitCode: number; stdout: string; stderr: string }>, setupMakes = [] as string[], mergeBase = '', reviewChange = false, newFiles = [] as string[], holdSkeptic = false, holdGoalCheck = false, remoteBase = false, mergeFails = false, configJson = '', issues = null as null | Record<number, object>, editsDuringReview = false, baseFails = [] as string[], baseOutput = 'FAIL src/mw.test.ts\n  expected 429' } = {}) {
+function engine(on: On, { hold = '', goalRun = true, fails = 0, files = ['package.json', 'node_modules'], pkg = '{"scripts":{"test":"vitest"}}', denyType = false, worktree = [] as string[], dirty = false, commitFails = false, answers = [] as string[], delivers = false, skills = '', keepsGoal = false, planResult = PLAN_APPROVED_FOR_FACTORY, checksOk = 'Run them' as string | null, missing = [] as string[], noRepo = false, stagedNew = [] as string[], committedNew = [] as string[], historyFails = false, historyOut = null as string | null, holdAsk = false, baseGone = false, branch = '', changedFiles = '', outputs = {} as Record<string, { exitCode: number; stdout: string; stderr: string }>, setupMakes = [] as string[], mergeBase = '', reviewChange = false, newFiles = [] as string[], holdSkeptic = false, holdGoalCheck = false, remoteBase = false, mergeFails = false, configJson = '', issues = null as null | Record<number, object>, editsDuringReview = false, baseFails = [] as string[], baseOutput = 'FAIL src/mw.test.ts\n  expected 429', statusExit = 0, baseExit = 0, fetchExit = 0, fetchErr = '', slowQueue = false } = {}) {
   let reviewDiffs = 0
   // Files the install writes in the worktree (`setupMakes`, a lockfile npm install made): untracked from then on.
   const made: string[] = []
@@ -112,6 +112,11 @@ function engine(on: On, { hold = '', goalRun = true, fails = 0, files = ['packag
     if (cmd === hold || (hold.endsWith('*') && cmd.startsWith(hold.slice(0, -1)))) await held
     // A review of the checkout: where the branch left origin's default branch, and the change since it.
     if (cmd === 'git merge-base HEAD origin/HEAD' && mergeBase) return ok(`${mergeBase}\n`)
+    // `statusExit`: the worktree's `git status -z` fails; `baseExit`: `merge-base --is-ancestor <base>` fails with that
+    // exit (1 is "not an ancestor", the rest are errors); `fetchExit`/`fetchErr`: `git fetch origin <base>` fails.
+    if (statusExit && cmd.startsWith('git status --porcelain -z')) return { value: { exitCode: statusExit, stdout: '', stderr: 'fatal: unable to read index file' } } as never
+    if (baseExit && cmd === 'git merge-base --is-ancestor abc123 HEAD') return { value: { exitCode: baseExit, stdout: '', stderr: 'fatal: Not a valid object name abc123' } } as never
+    if (fetchExit && cmd.startsWith('git fetch origin')) return { value: { exitCode: fetchExit, stdout: '', stderr: fetchErr } } as never
     if (cmd.startsWith('git diff --quiet ')) return { value: { exitCode: reviewChange ? 1 : 0, stdout: '', stderr: '' } } as never
     if (cmd === 'git ls-files --others --exclude-standard -z') return ok(newFiles.join('\0'))
     if (mergeBase && cmd === `git diff ${mergeBase}`) return ok(editsDuringReview && ++reviewDiffs > 1 ? 'diff --git a/src/mw.ts b/src/mw.ts\n+const token = header(req)\n' : 'diff --git a/src/mw.ts b/src/mw.ts\n+const token = req.query.token\n')
@@ -206,7 +211,9 @@ function engine(on: On, { hold = '', goalRun = true, fails = 0, files = ['packag
     if (/\/docs\/specs\/.+\.md$/.test(path)) return { value: '# Spec' } as never
     throw new Error('ENOENT')
   })
-  on('fs.write', (_, e) => {
+  on('fs.write', async (_, e) => {
+    // `slowQueue`: the queue file takes a moment to write, as a disk does, so two writers can overlap.
+    if (slowQueue && posix(e.path).endsWith('/queue.json')) await new Promise(r => setTimeout(r, 5))
     written[posix(e.path)] = e.text
     return { value: undefined } as never
   })
@@ -1075,6 +1082,45 @@ describe('a run that seems stuck says where it is', () => {
     expect(w.spawned.find(a => a.subagentType === 'factory:security-reviewer')?.prompt).toContain('since def456')
   })
 
+  // ---- review of plugins/factory at 657d6eb: F1-F3 and F5 (the git commands that fail open) ----
+
+  test('F1: a worktree whose git status fails is not a clean worktree: the run stops, nothing is reviewed', async ($, on) => {
+    const w = engine(on, { dirty: true, statusExit: 128 })
+    await toBuild($)
+    await answer($, 'a2', 'built')
+    await settled()
+    expect(await command($, 'status')).toMatch(/blocked on builder[\s\S]*git status[\s\S]*unable to read index/)
+    expect(w.spawned.filter(a => /reviewer/.test(a.subagentType))).toHaveLength(0)
+    expect(w.ran.some(c => c.startsWith('git add') || c.startsWith('git commit'))).toBe(false)
+  })
+
+  test('F2: merge-base failing with an error (not "not an ancestor") stops the run and says what git said', async ($, on) => {
+    const w = engine(on, { baseExit: 128, branch: 'main' })
+    await toBuild($)
+    await answer($, 'a2', 'built')
+    await settled()
+    expect(await command($, 'status')).toMatch(/blocked on base[\s\S]*could not tell[\s\S]*Not a valid object name/)
+    expect(w.asked.find(q => /no longer starts from/.test(q))).toBeUndefined()
+    expect(w.spawned.filter(a => /reviewer/.test(a.subagentType))).toHaveLength(0)
+  })
+
+  test('F2: exit 1 still asks which branch the work is on, exit 0 goes on', async ($, on) => {
+    const w = engine(on, { baseExit: 1, branch: 'main', answers: ['Not now'] })
+    await toBuild($)
+    await answer($, 'a2', 'built')
+    await settled()
+    expect(w.asked.find(q => /no longer starts from main/.test(q))).toBeTruthy()
+  })
+
+  test('F5: two runs writing the queue at the same moment both keep their entry', { options: { intake: 'on', skeptic: 'off' } } as never, async ($: Engine, on: On) => {
+    const w = engine(on, { issues: { 1: issue(1), 2: issue(2) }, slowQueue: true })
+    await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true } as never)
+    await command($, 'run')
+    await Promise.all([command($, 'stop @#1'), command($, 'stop @#2')])
+    const q = JSON.parse(w.written['/repo/.factory/queue.json']!)
+    expect([q['1']?.state, q['2']?.state]).toEqual(['stopped', 'stopped'])
+  })
+
   test("the PR goes into the branch the run started from", async ($, on) => {
     const w = engine(on, { branch: 'feature/router' })
     await toBuild($)
@@ -1151,6 +1197,42 @@ describe('reviewers by the diff, a guard on what agents run, and a skeptic', () 
     for (const c of ['npm test', 'git commit -m "never git push here"', 'rm -rf node_modules dist', 'git status', 'gh --version', 'git fetch origin', 'echo "npm publish"']) {
       expect([c, forbiddenCommand(c)]).toEqual([c, ''])
     }
+  })
+
+  // F4 of the review of 657d6eb. The first group is what a shell really runs as a push (checked by running each in bash
+  // with a stand-in git: tests/guard.real-shell.mjs); the second is fail-closed on a form that does not push in bash
+  // but that nobody writes unless they mean to; the third is ordinary commands the guard must keep allowing.
+  test('F4: a push hidden in a shell wrapper, an interpreter, a pipe or a variable is refused', () => {
+    const pushes = [
+      "bash -c git\\ push\\ origin\\ main", "bash -c $'git push origin main'", 'bash -c "$(echo git push origin main)"',
+      "CMD='git push origin main'; bash -c \"$CMD\"", 'python3 -c "import os; os.system(\'git push origin main\')"',
+      "node -e \"require('child_process').execSync('git push origin main')\"", "echo 'git push origin main' | sh",
+      "echo 'git push origin main' | bash -s", 'echo push | xargs git', 'echo push | xargs -n1 git', 'git -c alias.x=push x origin main',
+      "bash <<< 'git push origin main'", 'g=git; $g push origin main', '"git" push origin main', '\\git push origin main',
+      "eval git push origin main", "eval \"$CMD\"", 'env FOO=1 bash -c "$CMD"', 'ruby -e "system(\'git push\')"',
+      "perl -e 'system(\"git push\")'", 'sh -c "$(cat push.sh)"',
+    ]
+    for (const c of pushes) expect([c, forbiddenCommand(c) !== '']).toEqual([c, true])
+    // bash would run a bare `git` here and take the rest as $0.. : harmless, but refused rather than argued about.
+    for (const c of ['bash -c git push origin main', 'sh -c git push origin main', 'env FOO=1 bash -c git push origin main'])
+      expect([c, forbiddenCommand(c) !== '']).toEqual([c, true])
+  })
+
+  test('F4: ordinary commands that look like those stay allowed', () => {
+    for (const c of [
+      'bash -c "npm test"', "bash -c 'echo hi && ls'", 'sh -c "cd sub && npm run build"', 'python3 -c "print(1 + 1)"', 'python3 -c "import json; print(json.dumps({}))"',
+      'node -e "console.log(process.version)"', 'git ls-files | xargs wc -l', 'xargs grep -n foo', 'ls | xargs -I{} echo {}', 
+      'git commit -m "eval git push"', 'FOO=$(date) npm test', 'echo $HOME', 'bash scripts/check.sh', 'sh ./build.sh --fast',
+      'git -c core.pager=cat log --oneline', 'git -c color.ui=false diff', 'node script.js', 'python3 -m pytest -q',
+    ]) expect([c, forbiddenCommand(c)]).toEqual([c, ''])
+  })
+
+  test('F4: the refusal says why, so the agent can change what it does', () => {
+    expect(forbiddenCommand('echo push | xargs git')).toMatch(/xargs/)
+    expect(forbiddenCommand('g=git; $g push')).toMatch(/variable/)
+    expect(forbiddenCommand("echo 'git push' | sh")).toMatch(/shell/)
+    expect(forbiddenCommand('python3 -c "import os; os.system(\'ls\')"')).toMatch(/interpreter/)
+    expect(forbiddenCommand('git -c alias.x=push x')).toMatch(/alias/)
   })
 
   test("in a review of the person's checkout, a command that changes it is refused; reading and /tmp are not", () => {
@@ -2682,6 +2764,18 @@ describe('a session link in a commit message never reaches the pushed branch', (
 })
 
 describe("each run agent has a budget of tool calls: its prompt says it, and past twice it the guard stops the agent", () => {
+  test('F6: a price that is negative, not finite or the wrong type warns and keeps the default; a good one is used', () => {
+    for (const bad of [{ input: -4, output: -20 }, { input: 4, output: -1 }, { input: -1, output: 5 }, { input: 1e999, output: 5 }, { input: 4, output: 1e999 }, { input: '4', output: 20 }]) {
+      const c = parseConfig(`{"prices":{"opus":${JSON.stringify(bad).replace(/null/g, '1e999')}}}`)
+      expect([JSON.stringify(bad), c.prices.opus]).toEqual([JSON.stringify(bad), DEFAULT_CONFIG.prices.opus])
+      expect(c.warnings.join(' ')).toMatch(/prices for opus/)
+    }
+    const c = parseConfig('{"prices":{"opus":{"input":0,"output":30,"cache_write_5m":1,"cache_read":-1},"mine":{"input":1,"output":2}}}')
+    expect(c.prices.opus).toEqual({ input: 0, output: 30, cacheWrite: 1, cacheRead: 0 })
+    expect(c.prices.mine).toEqual({ input: 1, output: 2, cacheWrite: 1.25, cacheRead: 0.1 })
+    expect(c.warnings).toEqual([])
+  })
+
   test('budgets in .factory/config.json: by role, spec-writer as spec, 0 turns one off; a wrong one warns and keeps the default', () => {
     const c = parseConfig(JSON.stringify({ budgets: { code: 12, 'spec-writer': 40, builder: 0, reviewer: 5, security: -1, skeptic: 2.5 } }))
     expect([c.budgets.code, c.budgets.spec, c.budgets.builder, c.budgets.security, c.budgets.skeptic]).toEqual([12, 40, 0, DEFAULT_CONFIG.budgets.security, DEFAULT_CONFIG.budgets.skeptic])
@@ -3182,6 +3276,37 @@ describe('the gate before the PR, protected paths and cost (intake on)', () => {
     expect(w.sent.at(-1)).not.toMatch(/gh pr create --/)
     // The kit's model has no price: counted, and said so, not shown as free.
     expect(await command($, 'status')).toMatch(/Cost: \$0 API-equivalent \(no price for m\)/)
+  })
+
+  test('F3: a failed fetch stops the run before the PR, even when an older origin/<base> is there', ON as never, async ($: Engine, on: On) => {
+    const w = engine(on, { branch: 'main', remoteBase: true, fetchExit: 128, fetchErr: 'fatal: unable to access https://github.com/o/r.git/: Could not resolve host' })
+    await intakeToReviews($, INTAKE('ACCEPT'))
+    await answer($, 'a4', PASS)
+    await answer($, 'a5', 'DECISION: APPROVE\nREASON: fine')
+    const sent = w.sent.length
+    await command($, 'approve')
+    expect(w.ran).not.toContain('git merge --no-edit origin/main')
+    expect(w.sent.length).toBe(sent)
+    expect(await command($, 'status')).toMatch(/blocked on merge[\s\S]*could not fetch[\s\S]*Could not resolve host/)
+  })
+
+  test('F3: a base that is not on the remote at all (nothing to sync) goes straight on to the PR', ON as never, async ($: Engine, on: On) => {
+    const w = engine(on, { branch: 'main', fetchExit: 128, fetchErr: "fatal: couldn't find remote ref main" })
+    await intakeToReviews($, INTAKE('ACCEPT'))
+    await answer($, 'a4', PASS)
+    await answer($, 'a5', 'DECISION: APPROVE\nREASON: fine')
+    await command($, 'approve')
+    expect(w.sent.at(-1)).toMatch(/Push branch/)
+  })
+
+  test('F3: a repository with no origin remote has nothing to sync: the PR prompt goes out', ON as never, async ($: Engine, on: On) => {
+    const w = engine(on, { branch: 'main', outputs: { 'git remote get-url origin': { exitCode: 2, stdout: '', stderr: "error: No such remote 'origin'" } } })
+    await intakeToReviews($, INTAKE('ACCEPT'))
+    await answer($, 'a4', PASS)
+    await answer($, 'a5', 'DECISION: APPROVE\nREASON: fine')
+    await command($, 'approve')
+    expect(w.ran.some(c => c.startsWith('git fetch'))).toBe(false)
+    expect(w.sent.at(-1)).toMatch(/Push branch/)
   })
 
   test('a conflict with the latest base stops the run for the person; no PR is asked for', ON as never, async ($: Engine, on: On) => {
