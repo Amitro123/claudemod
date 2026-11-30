@@ -3,14 +3,18 @@
 
     python plan.py --run <run folder> [--phase collect|verify] [--case-file-path <path>] [--drop '#N' ...] [--per-case]
     python plan.py --run <run folder> --status
+    python plan.py --run <run folder> --next
 
 `--phase collect` (default) reads the collector's `evidence.json` and `cases/` and writes, under
 `<run>/plan/`: `plan.md` (what the main conversation does, phase by phase), one prompt file per agent
 and `expect.json` (the agents and output files each phase must leave; check_run.py reads it).
-Up to 6 cases: one `investigator`. From 7: a brief-writer, case readers of up to 3 cases each
+Up to 6 cases: one `investigator` (`--investigators K` or `--group-by seam` split 2 to 6 cases among K investigators, each with its own leads and case file; see below). From 7: a brief-writer, case readers of up to 3 cases each
 (`--per-case`: one per case, and from 3 cases) and three sweepers. At most 4 agents run at
 once; a larger phase is split into waves. A later wave's agents start one by one, each as soon as an agent before it has
 left its files (a slot is free), so the slowest agent of a wave does not hold the next wave back.
+`--investigators K` (2..6 cases only) hands the cases to K investigators, balanced by count; `--group-by seam` keeps cases that share a code
+file or component with one investigator and splits the rest (with `--investigators K`, the seam groups are then packed into at most K).
+Each investigator writes `leads-<k>.json` and `case-file-<k>.md`; plan.md then merges them (merge_cards.py --leads, merge_case_files.py).
 `--status` writes nothing: per phase and wave it names the outputs that are missing, invalid or still
 a reader's stub card, and prints the dispatch lines of only the agents to start again (exit 0 when
 nothing is left, 1 when something is).
@@ -33,6 +37,7 @@ import json
 import os
 import re
 import shlex
+import subprocess
 import sys
 import time
 
@@ -47,6 +52,7 @@ SINGLE_MAX = 6   # up to this many cases, one investigator: measured close to a 
 PER_READER = 3   # cases per case reader, unless --per-case
 WAVE = 4         # agents started at once; hosts stop wider fan-outs
 STUB = "in-progress"
+STEP_COLLECT, STEP_VERIFY = "collect", "verify"   # plan.md numbers its two step lists apart: collect-1.., verify-1..
 SWEEPERS = (("code", "items 1, 2, 4, 6 of its list (siblings, readers, seams, same-role files)"),
             ("docs", "items 3, 5 (promises with no test, ignore and exception files)"),
             ("OUTSIDE-IN", "OUTSIDE-IN: work only from the eight questions of references/outside-in.md"))
@@ -93,7 +99,8 @@ def load(path: str):
 
 
 class Ctx:
-    def __init__(self, run: str, case_file: str | None, dropped: list[str] | None = None, per_case: bool = False):
+    def __init__(self, run: str, case_file: str | None, dropped: list[str] | None = None, per_case: bool = False,
+                 investigators: int | None = None, group_by: str | None = None):
         if not os.path.isdir(run):
             raise Invalid(f"{run}: not a folder")
         self.run = posix(run)
@@ -130,6 +137,19 @@ class Ctx:
         # (files touched ranked best against measured reading time, Spearman 0.65 on 36 cases). Measured
         # 2026-11-14: no size measure split cases statically better than the noise (same case: 16% apart
         # between runs, up to 66%); a shared queue cut the simulated reader phase by 7%.
+        self.investigators, self.group_by, self.inv_groups = investigators, group_by, []
+        if investigators is not None or group_by:
+            if self.parallel or per_case:
+                raise Invalid(f"--investigators and --group-by split a run of 2 to {SINGLE_MAX} cases among investigators; this run has {n} "
+                              f"case{'s' if n != 1 else ''}{' with --per-case' if per_case else ''} and already uses case readers")
+            if investigators is not None and not 1 <= investigators <= SINGLE_MAX:
+                raise Invalid(f"--investigators must be 1..{SINGLE_MAX} (got {investigators})")
+            if group_by not in (None, "seam"):
+                raise Invalid(f"--group-by takes `seam` (got {group_by!r})")
+            self.inv_groups = split_cases({u["unit"]: u for u in ev.get("timeline") or [] if isinstance(u, dict) and isinstance(u.get("unit"), str)},
+                                          cases, self.keep, investigators, group_by == "seam")
+            if len(self.inv_groups) < 2:
+                self.inv_groups = []        # one group: the usual single investigator
         self.queue = sorted(self.keep, key=lambda i: -nfiles.get(cases[i - 1], 0)) if self.parallel else []
         self.readers = -(-len(self.keep) // size) if self.parallel else 0
         self.groups = [[i] for i in self.keep] if self.parallel and per_case else []
@@ -151,6 +171,42 @@ class Ctx:
 
     def dispatch(self, name: str) -> str:
         return f"Read {self.plan}/{name} and follow it"
+
+
+SEAM_SKIP = re.compile(r"\.(md|txt|rst)$|(^|/)(tests?|docs?)/|(^|/)test_[^/]+$", re.I)
+SEAM_NOT_COMPONENT = {"(root)", "assets", "demo", "docs", ".github", ".claude-plugin", "tests"}
+
+
+def split_cases(units: dict, cases: list[str], keep: list[int], k: int | None, by_seam: bool) -> list[list[int]]:
+    """Case ids (1-based) grouped for several investigators. With `by_seam`, cases that share a code file or a component are one
+    group (the others stay apart); without it every case is a group. With `k`, the groups are packed into at most k bins, the
+    largest group first into the smallest bin. Deterministic: ties go to the lower case id."""
+    parent = {i: i for i in keep}
+
+    def find(x: int) -> int:
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+    if by_seam:
+        owner: dict[str, int] = {}
+        for i in keep:
+            u = units.get(cases[i - 1]) or {}
+            keys = {"file:" + f["path"] for f in u.get("files") or [] if isinstance(f, dict) and isinstance(f.get("path"), str)
+                    and not SEAM_SKIP.search(f["path"])}
+            keys |= {"component:" + c for c in u.get("components") or [] if isinstance(c, str) and c not in SEAM_NOT_COMPONENT}
+            for key in sorted(keys):
+                parent[find(i)] = find(owner.setdefault(key, i))
+    groups: dict[int, list[int]] = {}
+    for i in keep:
+        groups.setdefault(find(i), []).append(i)
+    ordered = sorted(groups.values(), key=lambda g: (-len(g), g[0]))
+    if k is None:
+        return sorted((sorted(g) for g in ordered), key=lambda g: g[0])
+    bins: list[list[int]] = [[] for _ in range(min(k, len(ordered)))]
+    for g in ordered:
+        min(bins, key=lambda b: (len(b), b[0] if b else 10 ** 9)).extend(g)
+    return sorted((sorted(b) for b in bins if b), key=lambda b: b[0])
 
 
 # ---------------------------------------------------------------- prompts (the one place their words live)
@@ -326,13 +382,19 @@ def brief_prompt(c: Ctx) -> str:
         f"hand-off). Quote nothing long. {EVIDENCE}", ""])
 
 
-def investigator_prompt(c: Ctx) -> str:
-    cases = "\n".join(f"{j}. {c.cases[i - 1]}: dossier {c.dossiers[i - 1]}" for j, i in enumerate(c.keep, 1))
+def investigator_prompt(c: Ctx, ids: list[int] | None = None, k: int | None = None) -> str:
+    """One investigator for every case, or investigator `k` of several for the cases `ids` (each its own leads and case file)."""
+    ids = ids or c.keep
+    cases = "\n".join(f"{j}. {c.cases[i - 1]}: dossier {c.dossiers[i - 1]}" for j, i in enumerate(ids, 1))
+    share = ([f"You are investigator {k} of {len(c.inv_groups)}: the other investigators work the other cases. Work only yours, read only "
+              "your own dossiers, and do not read another investigator's files."] if k else [])
+    leads = f"{c.run}/leads-{k}.json" if k else f"{c.run}/leads.json"
+    case_file = f"{c.run}/case-file-{k}.md" if k else c.case_file
     return "\n".join([
         f"Repository: {c.repo}, ref {c.ref}. Method: {c.skill_root}/SKILL.md (steps 1, 3, 4, 5, 6) and its references/.",
-        "The collector has run; do not run it again. Cases to work, in order:", cases,
-        f"Collector summary: {c.run}/evidence.md. Case file: write it to {c.case_file}.",
-        f"Also write the open leads, as the JSON array of your hand-back block, to {c.run}/leads.json.",
+        *share, "The collector has run; do not run it again. Cases to work, in order:", cases,
+        f"Collector summary: {c.run}/evidence.md. Case file: write it to {case_file}.",
+        f"Also write the open leads, as the JSON array of your hand-back block, to {leads}.",
         f"Budget: at most 25 tool calls per case. {EVIDENCE}", ""])
 
 
@@ -427,6 +489,9 @@ def waves(name: str, dispatch: list[tuple[str, str, list[str]]]) -> list[dict]:
 def phases_collect(c: Ctx) -> list[dict]:
     if not c.keep:
         return []
+    if c.inv_groups:
+        return waves("investigate", [("inspector:investigator", f"investigator-{k}.prompt.md", [f"leads-{k}.json", f"case-file-{k}.md"])
+                                     for k in range(1, len(c.inv_groups) + 1)])
     if not c.parallel:
         return [phase("investigate", [("inspector:investigator", "investigator.prompt.md", ["leads.json"])])]
     if c.per_case:
@@ -494,6 +559,11 @@ def expect_doc(c: Ctx, phases: list[dict], verify: dict | None) -> dict:
          "phases": list(phases), "verifier_chunks": [], "docs_checker": {"needed": False, "questions": 0}}
     if c.dropped:
         d["dropped"] = list(c.dropped)
+    if c.inv_groups:
+        d["investigators"] = len(c.inv_groups)
+        d["investigator_groups"] = [[c.cases[i - 1] for i in g] for g in c.inv_groups]
+        d["group_by"] = c.group_by or "count"
+        d["case_file"] = c.case_file          # where the merged case file goes: --status checks it is current
     if c.per_case:
         d["per_case"] = True
     if verify is not None:
@@ -523,9 +593,16 @@ def plan_md(c: Ctx, doc: dict, verify: dict | None) -> str:
           "for the whole wave before. Each dispatch is `Read <prompt file> and follow it`.",
           f"If an agent stopped or a file is missing, run {c.script('plan.py')} --run \"{c.run}\" --status: it prints the dispatch "
           "lines of only the agents to start again. A stub card (`\"status\": \"in-progress\"`) is partial work; the merge keeps it.", ""]
-    if not c.parallel:
+    if c.inv_groups:
+        K = len(c.inv_groups)
+        how = "cases that share a code file or component stay with one investigator" if c.group_by == "seam" else "balanced by case count"
+        L += [f"{n} cases ({how}): start {K} `inspector:investigator` agents, one per group below, each with its own leads and case file. "
+              f"Up to {SINGLE_MAX} cases the default is one investigator; `--investigators K` or `--group-by seam` asked for this split.", ""]
+        L += [f"- investigator {k}: {', '.join(c.cases[i - 1] for i in g)}" for k, g in enumerate(c.inv_groups, 1)] + [""]
+    elif not c.parallel:
         L += [f"{n} case{'s' if n > 1 else ''} (at most {SINGLE_MAX}): start exactly one `inspector:investigator` for the whole investigation. "
-              "Readers per case would cost more than they find here, and you do not do it yourself.", ""]
+              "Readers per case would cost more than they find here, and you do not do it yourself. (`--investigators K` or "
+              "`--group-by seam` would split 2 to 6 cases among several.)", ""]
     elif not c.per_case:
         L += [f"{n} cases: {c.readers} case readers sharing one queue (largest first; each claims its next case with "
               "plan.py --claim), and three sweepers.", ""]
@@ -551,18 +628,24 @@ def plan_md(c: Ctx, doc: dict, verify: dict | None) -> str:
                           + f" --expect {','.join(doc['reader_ids'])} --out \"{c.run}/leads.json\" --log \"{c.run}/dedupe.md\" --repair-escapes"
                           + (" --dedupe-model" if c.dedupe_model else ""),
                           f"{c.script('crosscheck.py')} --evidence \"{c.run}/evidence.json\" --cards \"{c.run}/cards\""]
+            if c.inv_groups:
+                ks = range(1, len(c.inv_groups) + 1)
+                steps += [f"{c.script('merge_cards.py')} --leads " + " ".join(f'"{c.run}/leads-{k}.json"' for k in ks)
+                          + f" --out \"{c.run}/leads.json\" --log \"{c.run}/dedupe.md\" --repair-escapes",
+                          f"{c.script('merge_case_files.py')} " + " ".join(f'"{c.run}/case-file-{k}.md"' for k in ks) + f" --out \"{c.case_file}\""]
             steps.append(f"{c.script('plan.py')} --run \"{c.run}\" --phase verify")
-            L += ["", "Then, no agent, in order (on a nonzero exit fix its cause; never merge from memory):"]
-            L += [f"{j}. {s}" for j, s in enumerate(steps, 1)]
+            L += ["", "Then, no agent, in order (on a nonzero exit fix its cause; never merge from memory). Steps are labelled by phase, so "
+                      "`collect-2` is not `verify-2`:"]
+            L += [f"{STEP_COLLECT}-{j}. {s}" for j, s in enumerate(steps, 1)]
             L += ["Then read this file again: it now holds the verify phase."]
         L.append("")
     if verify:
         if doc["verifier_chunks"]:
-            L += ["After the verifiers (no agent):",
-                  f"1. {c.script('merge_verdicts.py')} --leads \"{c.run}/leads.json\" --verdicts "
+            L += [f"After the verifiers (no agent; steps `{STEP_VERIFY}-1`, `{STEP_VERIFY}-2`):",
+                  f"{STEP_VERIFY}-1. {c.script('merge_verdicts.py')} --leads \"{c.run}/leads.json\" --verdicts "
                   + " ".join(f'"{c.run}/{ch["verdicts"]}"' for ch in doc["verifier_chunks"]) + f" --out \"{c.run}/merged.json\" --repair-escapes"
                   + (f" --docs \"{c.run}/docs-answers.json\"" if doc["docs_checker"]["needed"] else ""),
-                  f"2. {c.script('handoff.py')} --cards \"{c.run}/merged.json\" --out \"{c.run}/open-bugs.md\""]
+                  f"{STEP_VERIFY}-2. {c.script('handoff.py')} --cards \"{c.run}/merged.json\" --out \"{c.run}/open-bugs.md\""]
             if doc["docs_checker"]["needed"]:
                 L += [f"The docs-checker has no Write tool and replies with a JSON array. As soon as it replies, save its reply, unchanged, as "
                       f"{c.run}/docs-answers.json, then start the verifier(s) marked above: they judge their leads with the answers. "
@@ -572,8 +655,8 @@ def plan_md(c: Ctx, doc: dict, verify: dict | None) -> str:
                       '`"answer": "not stated"` and a `text` that says the documentation could not be fetched, then start those verifiers.']
         else:
             L += ["No lead to verify: start no verifier and say so in the report. Still, no agent, write the two files the run folder needs:",
-                  f"1. {c.script('merge_verdicts.py')} --leads \"{c.run}/leads.json\" --out \"{c.run}/merged.json\"",
-                  f"2. {c.script('handoff.py')} --cards \"{c.run}/merged.json\" --out \"{c.run}/open-bugs.md\""]
+                  f"{STEP_VERIFY}-1. {c.script('merge_verdicts.py')} --leads \"{c.run}/leads.json\" --out \"{c.run}/merged.json\"",
+                  f"{STEP_VERIFY}-2. {c.script('handoff.py')} --cards \"{c.run}/merged.json\" --out \"{c.run}/open-bugs.md\""]
         L += ["Present only verified leads as findings (references/verify.md). The pattern board and the case file are step 6 of SKILL.md.", ""]
     return "\n".join(L)
 
@@ -629,11 +712,22 @@ def earlier_settings(run: str) -> tuple[list[str], bool]:
     return drops, d.get("per_case") is True
 
 
+def earlier_split(run: str) -> tuple[int | None, str | None]:
+    """(`--investigators`, `--group-by`) of the plan already in the run folder: a later `--phase verify` keeps the split."""
+    path = os.path.join(run, "plan", "expect.json")
+    if not os.path.isfile(path):
+        return None, None
+    d = load(path)
+    if not isinstance(d, dict) or not isinstance(d.get("investigators"), int):
+        return None, None
+    return d["investigators"], None if d.get("group_by") == "count" else d.get("group_by")
+
+
 def work_files(run: str) -> list[str]:
     """Files in the run folder that agents or the merge steps wrote (relative, sorted)."""
     out = []
     for name in sorted(os.listdir(run)) if os.path.isdir(run) else []:
-        if re.fullmatch(r"(sweep|verdicts)-\d+\.json|leads\.json|merged\.json|open-bugs\.md|brief\.md|dedupe\.md", name):
+        if re.fullmatch(r"(sweep|verdicts|leads)-\d+\.json|leads\.json|merged\.json|open-bugs\.md|brief\.md|dedupe\.md|case-file-\d+\.md", name):
             out.append(name)
     cards = os.path.join(run, "cards")
     if os.path.isdir(cards):
@@ -668,13 +762,16 @@ def check_replan(run: str, c: Ctx) -> None:
 
 
 def build(run: str, phase: str = "collect", case_file: str | None = None,
-          dropped: list[str] | None = None, per_case: bool = False) -> dict[str, str]:
+          dropped: list[str] | None = None, per_case: bool = False,
+          investigators: int | None = None, group_by: str | None = None) -> dict[str, str]:
     """{file name under plan/: text}. Raises Invalid; writes nothing."""
     if phase == "verify":
         earlier, earlier_per_case = earlier_settings(run)
         dropped = earlier if dropped is None else dropped
         per_case = per_case or earlier_per_case
-    c = Ctx(run, case_file, dropped, per_case)
+        if investigators is None and group_by is None:
+            investigators, group_by = earlier_split(run)
+    c = Ctx(run, case_file, dropped, per_case, investigators, group_by)
     check_replan(run, c)
     n = len(c.keep)
     files: dict[str, str] = {}
@@ -688,6 +785,9 @@ def build(run: str, phase: str = "collect", case_file: str | None = None,
                 files[f"reader-{k}.prompt.md"] = queue_reader_prompt(c, k)
         for k in range(1, len(SWEEPERS) + 1):
             files[f"sweeper-{k}.prompt.md"] = sweeper_prompt(c, k)
+    elif c.inv_groups:
+        for k, g in enumerate(c.inv_groups, 1):
+            files[f"investigator-{k}.prompt.md"] = investigator_prompt(c, g, k)
     elif n:
         files["investigator.prompt.md"] = investigator_prompt(c)
     verify = build_verify(c, files) if phase == "verify" and n else None
@@ -840,6 +940,19 @@ def script_steps(run: str, exp: dict) -> list[str]:
             steps.append("merge_cards.py (then crosscheck.py): leads.json missing")
         elif made and leads < max(made):
             steps.append("merge_cards.py (then crosscheck.py): leads.json is older than a card or sweep file; merge again")
+    if exp.get("mode") == "single" and isinstance(exp.get("investigators"), int) and exp["investigators"] > 1:
+        outs = [t for k in range(1, exp["investigators"] + 1) if (t := mtime(run, f"leads-{k}.json"))]
+        cfs = [t for k in range(1, exp["investigators"] + 1) if (t := mtime(run, f"case-file-{k}.md"))]
+        if leads is None:
+            steps.append("merge_cards.py --leads: leads.json missing")
+        elif outs and leads < max(outs):
+            steps.append("merge_cards.py --leads: leads.json is older than an investigator's leads file; merge again")
+        target = exp.get("case_file") if isinstance(exp.get("case_file"), str) else posix(os.path.join(run, "case-file.md"))
+        merged_cf = os.path.getmtime(target) if os.path.isfile(target) else None
+        if merged_cf is None:
+            steps.append("merge_case_files.py: the merged case file is missing")
+        elif cfs and merged_cf < max(cfs):
+            steps.append("merge_case_files.py: the case file is older than an investigator's case file; merge again")
     if not any(p.get("name") == "verify" for p in exp["phases"]):
         return steps + ["plan.py --phase verify: not planned yet", "merge_verdicts.py, handoff.py: after the verifiers"]
     planned = mtime(run, "plan/expect.json")
@@ -864,6 +977,12 @@ def script_steps(run: str, exp: dict) -> list[str]:
 
 def status(run: str) -> tuple[int, str]:
     """(exit code, report) for the plan in the run folder; reads only."""
+    code, text, _, _ = _status(run)
+    return code, text
+
+
+def _status(run: str) -> tuple[int, str, int, list[str]]:
+    """status(), and how many agents are left and which script steps."""
     exp = load(os.path.join(run, "plan", "expect.json"))
     if not isinstance(exp, dict) or not isinstance(exp.get("phases"), list):
         raise Invalid("plan/expect.json: expected an object with `phases`")
@@ -963,7 +1082,83 @@ def status(run: str) -> tuple[int, str]:
         waiting = f" ({n_held} of them held until a file they wait for is saved)" if n_held else ""
         L.append(f"Left: {left} agent{'s' if left != 1 else ''} to start again{waiting}, {len(steps)} script step{'s' if len(steps) != 1 else ''}. "
                  "Start agents in the order above (a later phase needs the files of the one before).")
-    return (1 if left or steps else 0), "\n".join(L) + "\n"
+    return (1 if left or steps else 0), "\n".join(L) + "\n", left, steps
+
+
+# ---------------------------------------------------------------- --next: one step per call, for a small call budget
+NEXT_SCRIPTS = ("merge_cards.py", "crosscheck.py", "plan.py", "merge_verdicts.py", "handoff.py", "merge_case_files.py")
+STEP_LINE_RE = re.compile(r'^(?:collect|verify)-\d+\. ("[^"]+"|[\w.:/\\-]+)(?: (-[\w.-]+))? ("[^"]+") ?(.*)$')   # <python> ["-3"] "<script>" <args>
+
+
+def plan_step_lines(run: str) -> list[tuple[str, list[str]]]:
+    """(script name, arguments) of every labelled step line of plan.md, only those that are exactly `<python> "<this
+    scripts folder>/<allowed script>" <arguments>` with every path argument inside the run folder or the planned case file;
+    anything else in plan.md is not a step this command will run."""
+    path = os.path.join(run, "plan", "plan.md")
+    if not os.path.isfile(path):
+        raise Invalid("plan/plan.md is missing: plan first (plan.py --run <run>)")
+    scripts = posix(os.path.dirname(os.path.abspath(__file__))).rstrip("/")
+    root = posix(os.path.realpath(run)).rstrip("/")
+    exp = load(os.path.join(run, "plan", "expect.json"))
+    allowed_out = {posix(os.path.realpath(exp["case_file"]))} if isinstance(exp, dict) and isinstance(exp.get("case_file"), str) else set()
+    out = []
+    with open(path, encoding="utf-8") as f:
+        lines = f.read().splitlines()
+    for ln in lines:
+        m = STEP_LINE_RE.match(ln)
+        if not m:
+            continue
+        _py, _flag, quoted, tail = m.groups()      # the interpreter word is not run: sys.executable is, as the tests and check_run do
+        script = quoted[1:-1]
+        if posix(os.path.dirname(script)).rstrip("/") != scripts or os.path.basename(script) not in NEXT_SCRIPTS:
+            continue
+        args = [a[1:-1] if a.startswith('"') else a for a in re.findall(r'"[^"]*"|\S+', tail)]
+        ok = True
+        for a in args:
+            if "/" in a or "\\" in a:
+                real = posix(os.path.realpath(a))
+                ok = ok and (real == root or real.startswith(root + "/") or real in allowed_out)
+        if ok:
+            out.append((os.path.basename(script), args))
+    return out
+
+
+def next_step(run: str) -> tuple[int, str]:
+    """Do the next thing the plan needs, one step per call. Agents left: say which to start (nothing runs). Only script steps
+    left: run the first one (an allowlisted script of this folder, with arguments inside the run folder; no shell) and say what
+    is next. Nothing left: say the plan is complete. Fail-closed: a step plan.md does not show in the exact form is not run."""
+    code, report, left, steps = _status(run)
+    if code == 0:
+        return 0, report
+    if left:
+        return 1, "Agents first: start these, then run --next again.\n" + report
+    step = steps[0]
+    wanted = {"merge_cards.py": ["merge_cards.py"], "plan.py": ["plan.py"], "merge_verdicts.py": ["merge_verdicts.py"],
+              "handoff.py": ["handoff.py"], "merge_case_files.py": ["merge_case_files.py"]}.get(step.split(" ", 1)[0].rstrip(":,"))
+    if not wanted:
+        raise Invalid(f"the next step `{step}` is not one this command runs")
+    if "(then crosscheck.py)" in step:
+        wanted = wanted + ["crosscheck.py"]
+    lines = plan_step_lines(run)
+    todo = []
+    for name in wanted:
+        hits = [(n, a) for n, a in lines if n == name and (name != "plan.py" or "--phase" in a)]
+        if len(hits) != 1:
+            raise Invalid(f"plan.md shows {len(hits)} runnable `{name}` steps in the exact form (expected 1): run the step by hand "
+                          f"as plan.md says")
+        todo.append(hits[0])
+    ran = []
+    for name, args in todo:
+        p = subprocess.run([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), name), *args],
+                           capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=900)
+        tail = (p.stdout + p.stderr).strip()[-600:]
+        if p.returncode != 0:
+            return p.returncode, f"step `{name}` failed (exit {p.returncode}); fix its cause, then run --next again:\n{tail}\n"
+        ran.append(f"ran {name}: {tail.splitlines()[-1] if tail else 'ok'}")
+    _, after, left_after, steps_after = _status(run)
+    more = (f"Next: {steps_after[0]}" if steps_after else "Complete: run the release gate, evals/gate/check_run.py on this run folder.") \
+        if not left_after else "Next: agents to start (run --next to see them)."
+    return 0, "\n".join(ran + [more]) + "\n"
 
 
 class _CaseFileFlag(argparse.Action):
@@ -989,10 +1184,17 @@ def main(argv=None) -> int:
                          "one out); `--case-file` is the old spelling, still accepted, and warns")
     ap.add_argument("--drop", action="append", help="a case label to leave out, e.g. '#73' (repeatable)")
     ap.add_argument("--per-case", action="store_true", help="one case reader per case (from 3 cases) instead of the lean default")
+    ap.add_argument("--investigators", type=int, metavar="K", help=f"2 to {SINGLE_MAX} cases only: hand the cases to K investigators (balanced by "
+                    "case count), each with its own leads and case file, merged by plan.md's steps; the default is one investigator")
+    ap.add_argument("--group-by", choices=("seam",), help="with 2 to 6 cases: cases that share a code file or component stay with one "
+                    "investigator and the rest are split (with --investigators K, the groups are packed into at most K)")
     ap.add_argument("--reader", type=int, metavar="K", help="required with --claim: the claiming reader; refused while it holds an unfinished case")
     ap.add_argument("--claim", type=int, metavar="N", help="a case reader's claim on queued case N: writes its stub card "
                     "only if none exists (exit 0 claimed, 3 taken)")
     ap.add_argument("--status", action="store_true", help="write nothing; say which planned outputs are missing and what to start again")
+    ap.add_argument("--next", action="store_true", help="do the next step and stop (a call budget of 2 per prompt is enough for a phase): "
+                    "agents left: print which to start; only script steps left: run the first one (merge_cards, crosscheck, merge_case_files, "
+                    "plan --phase verify, merge_verdicts, handoff: scripts of this folder, arguments inside the run folder, no shell)")
     a = ap.parse_args(argv)
     if a.claim is not None:
         if a.reader is None:
@@ -1006,6 +1208,14 @@ def main(argv=None) -> int:
             return 2
         print(text)    # stdout every time: a host shows a nonzero exit as Failed, and the reason must show beside it
         return code
+    if a.next:
+        try:
+            code, text = next_step(a.run)
+        except (Invalid, OSError, subprocess.SubprocessError) as e:
+            print(f"plan.py: {e}", file=sys.stderr)
+            return 2
+        sys.stdout.write(text)
+        return code
     if a.status:
         try:
             code, text = status(a.run)
@@ -1015,7 +1225,7 @@ def main(argv=None) -> int:
         sys.stdout.write(text)
         return code
     try:
-        files = build(a.run, a.phase, a.case_file, a.drop, a.per_case)
+        files = build(a.run, a.phase, a.case_file, a.drop, a.per_case, a.investigators, a.group_by)
         write_all(a.run, files)
     except Invalid as e:
         print(f"plan.py: {e}", file=sys.stderr)
