@@ -535,7 +535,7 @@ def plan_commands(run: Path) -> list[list[str]]:
     import re
     out = []
     for line in (run / "plan" / "plan.md").read_text(encoding="utf-8").splitlines():
-        m = re.match(r"^\d+\. (?:python3?) (.*)$", line)
+        m = re.match(r"^(?:(?:collect|verify)-)?\d+\. (?:python3?) (.*)$", line)
         if m:
             out.append([sys.executable, *[a[1:-1] if a.startswith('"') else a for a in re.findall(r'"[^"]*"|\S+', m.group(1))]])
     return out
@@ -577,7 +577,7 @@ def test_no_leads_plan_produces_the_artifacts_the_release_gate_requires(tmp_path
     run = make_run(tmp_path, 3, [])
     assert plan(run, "--phase", "verify")[0] == 0
     md = (run / "plan" / "plan.md").read_text(encoding="utf-8")
-    cmds = [m.group(1) for m in re.finditer(r"^\d+\. (.+)$", md, re.M) if "merge_verdicts.py" in m.group(1) or "handoff.py" in m.group(1)]
+    cmds = [m.group(1) for m in re.finditer(r"^(?:(?:collect|verify)-)?\d+\. (.+)$", md, re.M) if "merge_verdicts.py" in m.group(1) or "handoff.py" in m.group(1)]
     assert len(cmds) == 2, md
     for c in cmds:
         argv = shlex.split(c)
@@ -942,3 +942,292 @@ def test_the_ids_follow_the_leads_when_the_docs_questions_reorder_them(tmp_path)
     assert plan(run, "--phase", "verify")[0] == 0
     prompt = (run / "plan" / "verifier-1.prompt.md").read_text(encoding="utf-8")
     assert json.dumps(["b.py:2", "a.py:1"]) in prompt and '["L2", "L1"]' in prompt      # the host-check lead goes last, with its own id
+
+
+# ---- #217 G9: plan.md labels its two step lists by phase ---------------------------------------------------------------------
+
+def step_labels(md: str) -> list[str]:
+    import re
+    return re.findall(r"^((?:collect|verify)-\d+)\. ", md, re.M)
+
+
+def test_collect_and_verify_steps_carry_distinct_labels(tmp_path) -> None:
+    run = make_run(tmp_path, 7)
+    assert plan(run)[0] == 0
+    leads = [{"where": "src/m1.py:1", "what": "lead", "level": "read"}]
+    (run / "leads.json").write_text(json.dumps(leads), encoding="utf-8")
+    assert plan(run, "--phase", "verify")[0] == 0
+    md = (run / "plan" / "plan.md").read_text(encoding="utf-8")
+    labels = step_labels(md)
+    assert labels == ["collect-1", "collect-2", "collect-3", "verify-1", "verify-2"]
+    assert len(set(labels)) == len(labels), "no label twice: grepping the numbered lines cannot re-run an earlier phase's step"
+    assert "`collect-2` is not `verify-2`" in md
+    import re
+    lines = {m.group(1): m.group(2) for m in re.finditer(r"^((?:collect|verify)-\d+)\. (.+)$", md, re.M)}
+    assert "merge_cards.py" in lines["collect-1"] and "plan.py" in lines["collect-3"] and "--phase verify" in lines["collect-3"]
+    assert "merge_verdicts.py" in lines["verify-1"] and "handoff.py" in lines["verify-2"]
+
+
+def test_a_single_investigator_run_has_collect_labels_only_and_a_no_lead_run_has_both_lists(tmp_path) -> None:
+    run = make_run(tmp_path, 2)
+    assert plan(run)[0] == 0
+    assert step_labels((run / "plan" / "plan.md").read_text(encoding="utf-8")) == ["collect-1"]
+    (run / "leads.json").write_text("[]", encoding="utf-8")
+    assert plan(run, "--phase", "verify")[0] == 0
+    assert step_labels((run / "plan" / "plan.md").read_text(encoding="utf-8")) == ["collect-1", "verify-1", "verify-2"]
+
+
+def test_the_agent_files_keep_probes_out_of_shared_temp_paths() -> None:
+    verifier = (PLUGIN / "agents" / "verifier.md").read_text(encoding="utf-8")
+    reader = (PLUGIN / "agents" / "case-reader.md").read_text(encoding="utf-8")
+    assert "only under `<run>/probes/` or in a private folder" in verifier and "mktemp -d" in verifier
+    assert "Never write a file to a shared temp path" in verifier and "> /tmp/<name>" in verifier
+    assert "never a shared path such as `/tmp/<name>`" in reader
+
+
+# ---- #217 G4: several investigators for 2 to 6 cases ------------------------------------------------------------------------
+
+def make_split_run(tmp: Path, units: list[tuple[list[str], list[str]]]) -> Path:
+    """A run whose case i touches the given files and components (the collector records both per unit)."""
+    run = make_run(tmp, len(units))
+    ev = json.loads((run / "evidence.json").read_text(encoding="utf-8"))
+    for u, (files, comps) in zip(ev["timeline"], units):
+        u["files"] = [{"path": f} for f in files]
+        u["components"] = comps
+    (run / "evidence.json").write_text(json.dumps(ev), encoding="utf-8")
+    return run
+
+
+def expect(run: Path) -> dict:
+    return json.loads((run / "plan" / "expect.json").read_text(encoding="utf-8"))
+
+
+FOUR = [(["src/a.py"], ["svc"]), (["src/a.py"], ["svc"]), (["lib/b.py"], ["lib"]), (["web/c.py"], ["web"])]
+
+
+def test_investigators_k_splits_the_cases_by_count_and_gives_each_its_own_files(tmp_path) -> None:
+    run = make_run(tmp_path, 4)
+    code, _, err = plan(run, "--investigators", "2")
+    assert code == 0, err
+    doc = expect(run)
+    assert doc["mode"] == "single" and doc["investigators"] == 2 and doc["group_by"] == "count"
+    assert doc["investigator_groups"] == [["#10", "#12"], ["#11", "#13"]]
+    assert [d["prompt"] for d in doc["phases"][0]["dispatch"]] == ["investigator-1.prompt.md", "investigator-2.prompt.md"]
+    assert doc["phases"][0]["dispatch"][1]["outputs"] == ["leads-2.json", "case-file-2.md"]
+    p1 = (run / "plan" / "investigator-1.prompt.md").read_text(encoding="utf-8")
+    assert "You are investigator 1 of 2" in p1 and "#10" in p1 and "#12" in p1 and "#11" not in p1
+    assert f"{run.as_posix()}/leads-1.json" in p1 and f"{run.as_posix()}/case-file-1.md" in p1
+    assert not (run / "plan" / "investigator.prompt.md").exists()
+
+
+def test_the_plan_text_names_the_split_the_cut_off_and_the_merge_steps(tmp_path) -> None:
+    run = make_run(tmp_path, 4)
+    assert plan(run, "--investigators", "2")[0] == 0
+    md = (run / "plan" / "plan.md").read_text(encoding="utf-8")
+    assert "4 cases (balanced by case count): start 2 `inspector:investigator` agents" in md
+    assert "Up to 6 cases the default is one investigator" in md and "- investigator 2: #11, #13" in md
+    steps = [ln for ln in md.splitlines() if ln.startswith("collect-")]
+    assert len(steps) == 3
+    assert "merge_cards.py" in steps[0] and "--leads" in steps[0] and "leads-1.json" in steps[0] and "leads-2.json" in steps[0]
+    assert "merge_case_files.py" in steps[1] and "case-file-1.md" in steps[1] and "case-file.md" in steps[1]
+    assert "--phase verify" in steps[2]
+    default = make_run(tmp_path / "d", 4)
+    assert plan(default)[0] == 0 and "(`--investigators K` or `--group-by seam` would split 2 to 6 cases among several.)" in (default / "plan" / "plan.md").read_text(encoding="utf-8")
+
+
+def test_group_by_seam_keeps_cases_that_share_a_file_together_and_splits_the_rest(tmp_path) -> None:
+    run = make_split_run(tmp_path, FOUR)
+    assert plan(run, "--group-by", "seam")[0] == 0
+    doc = expect(run)
+    assert doc["investigator_groups"] == [["#10", "#11"], ["#12"], ["#13"]] and doc["group_by"] == "seam" and doc["investigators"] == 3
+    assert "cases that share a code file or component stay with one investigator" in (run / "plan" / "plan.md").read_text(encoding="utf-8")
+
+
+def test_seam_groups_are_packed_into_at_most_k_investigators(tmp_path) -> None:
+    run = make_split_run(tmp_path, FOUR)
+    assert plan(run, "--group-by", "seam", "--investigators", "2")[0] == 0
+    assert expect(run)["investigator_groups"] == [["#10", "#11"], ["#12", "#13"]]
+
+
+def test_a_shared_component_joins_cases_and_docs_tests_and_root_do_not(tmp_path) -> None:
+    run = make_split_run(tmp_path, [(["src/a.py"], ["svc"]), (["lib/b.py"], ["svc"]),
+                                    (["README.md", "tests/test_x.py", "docs/x.md"], ["(root)", "tests", "docs"]),
+                                    (["README.md", "tests/test_x.py", "docs/x.md"], ["(root)", "tests", "docs"])])
+    assert plan(run, "--group-by", "seam")[0] == 0
+    assert expect(run)["investigator_groups"] == [["#10", "#11"], ["#12"], ["#13"]]
+
+
+def test_one_seam_group_is_the_usual_single_investigator(tmp_path) -> None:
+    run = make_split_run(tmp_path, [(["src/a.py"], ["svc"])] * 3)
+    base = make_split_run(tmp_path / "b", [(["src/a.py"], ["svc"])] * 3)
+    assert plan(run, "--group-by", "seam")[0] == 0 and plan(base)[0] == 0
+    assert "investigators" not in expect(run) and (run / "plan" / "investigator.prompt.md").exists()
+    rel = lambda r, d: (r / "plan" / "investigator.prompt.md").read_text(encoding="utf-8").replace(d.as_posix(), "<d>")
+    assert rel(run, tmp_path) == rel(base, tmp_path / "b")
+
+
+def test_k_larger_than_the_cases_or_groups_gives_fewer_investigators(tmp_path) -> None:
+    run = make_run(tmp_path, 3)
+    assert plan(run, "--investigators", "6")[0] == 0
+    assert expect(run)["investigators"] == 3
+    run1 = make_run(tmp_path / "one", 3)
+    assert plan(run1, "--investigators", "1")[0] == 0 and "investigators" not in expect(run1)
+
+
+@pytest.mark.parametrize("n, args, message", [
+    (4, ["--investigators", "0"], "--investigators must be 1..6"),
+    (4, ["--investigators", "7"], "--investigators must be 1..6"),
+    (7, ["--investigators", "2"], "this run has 7 cases and already uses case readers"),
+    (8, ["--group-by", "seam"], "already uses case readers"),
+    (4, ["--per-case", "--investigators", "2"], "with --per-case"),
+])
+def test_the_split_is_refused_where_it_does_not_apply(tmp_path, n, args, message) -> None:
+    run = make_run(tmp_path, n)
+    code, _, err = plan(run, *args)
+    assert code == 2 and message in err and not (run / "plan").exists()
+
+
+def test_status_asks_for_the_agents_then_the_two_merges_then_verify(tmp_path) -> None:
+    run = make_run(tmp_path, 4)
+    assert plan(run, "--investigators", "2")[0] == 0
+    code, out, _ = plan(run, "--status")
+    assert code == 1 and "2 agents to start again" in out and "leads-1.json missing" in out
+    for k, cases in ((1, ["#10", "#12"]), (2, ["#11", "#13"])):
+        (run / f"leads-{k}.json").write_text("[]", encoding="utf-8")
+        (run / f"case-file-{k}.md").write_text("# Case file\n", encoding="utf-8")
+    code, out, _ = plan(run, "--status")
+    assert "merge_cards.py --leads: leads.json missing" in out and "merge_case_files.py: the merged case file is missing" in out
+    (run / "leads.json").write_text("[]", encoding="utf-8")
+    (run / "case-file.md").write_text("# merged\n", encoding="utf-8")
+    code, out, _ = plan(run, "--status")
+    assert "merge_cards.py --leads" not in out and "merge_case_files.py" not in out and "plan.py --phase verify: not planned yet" in out
+
+
+def test_verify_keeps_the_split_of_the_collect_plan(tmp_path) -> None:
+    run = make_run(tmp_path, 4)
+    assert plan(run, "--investigators", "2")[0] == 0
+    (run / "leads.json").write_text(json.dumps([{"where": "a.py:1", "what": "x", "level": "read"}]), encoding="utf-8")
+    assert plan(run, "--phase", "verify")[0] == 0
+    doc = expect(run)
+    assert doc["investigators"] == 2 and [p["name"] for p in doc["phases"]][-1] == "verify"
+    assert (run / "plan" / "investigator-2.prompt.md").exists() and not (run / "plan" / "investigator.prompt.md").exists()
+
+
+def test_the_plans_commands_merge_two_investigators_end_to_end(tmp_path) -> None:
+    """Follow plan.md as the main conversation would: both merges, then verify planning."""
+    from test_merge_case_files import case_file, lead, CARD_1, CARD_2, CARD_3
+    run = make_run(tmp_path, 3)
+    assert plan(run, "--investigators", "2")[0] == 0
+    leads = {1: [lead("src/a.py:5", "the counter never resets after a success"), lead("src/b.py:2", "the cache ignores the tenant entirely")],
+             2: [lead("src/a.py:5", "the counter never resets after a success")]}
+    cards = {1: [CARD_1, CARD_3], 2: [CARD_2]}
+    for k in (1, 2):
+        (run / f"leads-{k}.json").write_text(json.dumps(leads[k]), encoding="utf-8")
+        (run / f"case-file-{k}.md").write_text(case_file(cards[k], leads[k]), encoding="utf-8")
+    run_numbered(run, ("merge_cards.py", "merge_case_files.py", "plan.py"))
+    merged = json.loads((run / "leads.json").read_text(encoding="utf-8"))
+    assert [x["id"] for x in merged] == ["L1", "L2"] and merged[0]["also_found_by"] == ["investigator-2"]
+    text = (run / "case-file.md").read_text(encoding="utf-8")
+    assert "3 cases worked in depth" in text and text.count("CASE #") == 3
+    assert (run / "plan" / "chunk-1.json").exists()
+    code, out, _ = plan(run, "--status")
+    assert "merge_cards.py --leads" not in out and "merge_case_files.py" not in out
+
+
+# ---- #217 G8: --next does one step per call, fail-closed -------------------------------------------------------------------
+
+def three_case_run(tmp_path, with_leads=True):
+    from test_merge_case_files import case_file, lead, CARD_1, CARD_2, CARD_3
+    run = make_run(tmp_path, 3)
+    assert plan(run, "--investigators", "2")[0] == 0
+    leads = {1: [lead("src/a.py:5", "the counter never resets after a success"), lead("src/b.py:2", "the cache ignores the tenant entirely")],
+             2: [lead("src/c.py:9", "settings are replaced on a bad key without a backup")]}
+    cards = {1: [CARD_1, CARD_3], 2: [CARD_2]}
+    if with_leads:
+        for k in (1, 2):
+            (run / f"leads-{k}.json").write_text(json.dumps(leads[k]), encoding="utf-8")
+            (run / f"case-file-{k}.md").write_text(case_file(cards[k], leads[k]), encoding="utf-8")
+    return run
+
+
+def test_next_names_the_agents_to_start_and_runs_nothing(tmp_path) -> None:
+    run = three_case_run(tmp_path, with_leads=False)
+    before = tree(run)
+    code, out, _ = plan(run, "--next")
+    assert code == 1 and out.startswith("Agents first: start these, then run --next again.") and "investigator-1.prompt.md" in out
+    assert tree(run) == before
+
+
+def test_next_runs_one_script_step_per_call_in_order_until_complete(tmp_path) -> None:
+    run = three_case_run(tmp_path)
+    code, out, err = plan(run, "--next")
+    assert code == 0 and "ran merge_cards.py" in out and "Next: merge_case_files.py" in out, (out, err)
+    assert (run / "leads.json").exists() and not (run / "case-file.md").exists()          # one step only
+    code, out, _ = plan(run, "--next")
+    assert code == 0 and "ran merge_case_files.py" in out and "Next: plan.py --phase verify" in out and (run / "case-file.md").exists()
+    code, out, _ = plan(run, "--next")
+    assert code == 0 and "ran plan.py" in out and (run / "plan" / "chunk-1.json").exists()
+    code, out, _ = plan(run, "--next")
+    assert code == 1 and "Agents first" in out and "verifier-1.prompt.md" in out           # the verifier is next, an agent
+
+
+def test_next_runs_the_verdict_merge_and_handoff_after_the_verifiers(tmp_path) -> None:
+    run = three_case_run(tmp_path)
+    for _ in range(3):
+        assert plan(run, "--next")[0] == 0
+    chunk = json.loads((run / "plan" / "chunk-1.json").read_text(encoding="utf-8"))
+    (run / "verdicts-1.json").write_text(json.dumps([{"where": x["where"], "verdict": "REAL", "evidence": "read", "corrected": {}, "false_claims": []} for x in chunk]),
+                                         encoding="utf-8")
+    code, out, _ = plan(run, "--next")
+    assert code == 0 and "ran merge_verdicts.py" in out and "Next: handoff.py" in out
+    code, out, _ = plan(run, "--next")
+    assert code == 0 and "ran handoff.py" in out and "Complete: run the release gate" in out
+    code, out, _ = plan(run, "--next")
+    assert code == 0 and "Complete: every planned agent output and script step is present and current" in out
+
+
+def test_next_in_a_parallel_run_runs_merge_cards_then_crosscheck(tmp_path) -> None:
+    run = make_run(tmp_path, 7)
+    assert plan(run)[0] == 0
+    (run / "brief.md").write_text("# brief\n", encoding="utf-8")
+    (run / "cards").mkdir()
+    for i in range(1, 8):
+        (run / "cards" / f"{i}.json").write_text(json.dumps({"case": f"#{i + 9}", "unit": f"#{i + 9}", "complete": {"siblings": [], "checked_clear": []}}), encoding="utf-8")
+    for k in (1, 2, 3):
+        (run / f"sweep-{k}.json").write_text("[]", encoding="utf-8")
+    code, out, err = plan(run, "--next")
+    assert code == 0 and "ran merge_cards.py" in out and "ran crosscheck.py" in out, (out, err)
+
+
+def test_next_reports_a_failing_step_and_does_not_continue(tmp_path) -> None:
+    run = three_case_run(tmp_path)
+    (run / "leads-2.json").write_text("[1, 2]", encoding="utf-8")      # valid JSON, so --status calls the output done; the merge refuses it
+    code, out, _ = plan(run, "--next")
+    assert code == 2 and "step `merge_cards.py` failed (exit 2)" in out and not (run / "leads.json").exists()
+    code, out, _ = plan(run, "--next")
+    assert code == 2 and "merge_cards.py` failed" in out                  # nothing moved on: the same step is next
+
+
+def test_next_refuses_a_step_that_is_not_in_the_exact_form(tmp_path) -> None:
+    run = three_case_run(tmp_path)
+    md = run / "plan" / "plan.md"
+    text = md.read_text(encoding="utf-8")
+    tampered = text.replace("scripts/merge_cards.py", "scripts/../../evil.py")
+    md.write_text(tampered, encoding="utf-8")
+    code, _, err = plan(run, "--next")
+    assert code == 2 and "shows 0 runnable `merge_cards.py` steps" in err and not (run / "leads.json").exists()
+    outside = text.replace(f"--out \"{run.as_posix()}/leads.json\"", f"--out \"{(tmp_path / 'elsewhere.json').as_posix()}\"", 1)
+    md.write_text(outside, encoding="utf-8")
+    code, _, err = plan(run, "--next")
+    assert code == 2 and "shows 0 runnable" in err and not (tmp_path / "elsewhere.json").exists()
+
+
+def test_next_needs_a_plan_and_a_known_step(tmp_path) -> None:
+    code, _, err = plan(make_run(tmp_path, 3), "--next")           # no plan was made for this run folder
+    assert code == 2 and "expect.json" in err
+
+
+def test_help_names_next_and_the_allowlist() -> None:
+    out = subprocess.run([sys.executable, str(PLAN), "--help"], capture_output=True, text=True, encoding="utf-8").stdout
+    flat = " ".join(out.split())
+    assert "--next" in flat and "no shell" in flat and "merge_case_files" in flat

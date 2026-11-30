@@ -73,3 +73,5 @@ truncated), no host access, binary files.
 
 Investigated through <sha>
 ```
+
+Several investigators each write a case file in this shape. `scripts/merge_case_files.py <case-file-1.md> <case-file-2.md> --out <run>/case-file.md` (`--leads-out` also writes the merged leads) merges them: the header's cases-worked count is recomputed from the distinct cards, the open leads are merged with merge_cards.py's rules (an `id` on each, the table written again), and each free-text section keeps its writer's text under `Investigator <k>`. Files of different runs (units, fixes or ref) are refused.
