@@ -17,7 +17,7 @@ available, and OpenRouter with --decision-model (a second opinion on units the r
 the diff, not a verdict.
 
     python evidence.py [--repo .] [--ref HEAD] [--since REF|YYYY-MM-DD] [--max 200]
-                       [--unit '#N'|SHA] [--path PREFIX [--path PREFIX2 ...]] [--json out.json] [--md out.md]
+                       [--unit '#N'|SHA ...] [--treat-as-fix '#N' ...] [--path PREFIX [--path PREFIX2 ...]] [--json out.json] [--md out.md]
     python evidence.py --show '#N' --json out.json      # one unit from a saved run
 
 Speed (see plugins/inspector/docs/perf-2026-11.md): --workers N, --cache-dir DIR / --no-cache (blame cache,
@@ -923,15 +923,84 @@ def design_changes(repo: str, ref: str, worked: list[Unit], workers: int = 1, ex
     return entries[:DESIGN_CAP], len(entries)
 
 
+# A follow-up of an earlier change says so: "left by", "follow-up", "remaining", "gaps", "siblings". These words raise a
+# unit to a *candidate* (it may repair an earlier unit); they are weaker than a fix title and are never used alone to
+# undo a regex verdict. A reference to an earlier unit (`#N`) next to one of them is named as well.
+FOLLOWUP = [r"\bleft (behind )?by\b", r"\bfollow[- ]?ups?\b", r"\bfollows? up\b", r"\bremaining\b",
+            r"\b(close|closes|closing|fill|fills|filling) (the |all )?gaps?\b", r"\bgaps? (left|in|from)\b",
+            r"\bsiblings?\b", r"\bleft ?overs?\b", r"\bincomplete\b", r"\bmissed\b", r"\bsame (bug|issue|problem|gap)\b",
+            r"\b(earlier|previous|prior) (change|pr|fix|release)\b", r"\bstill (miss|leak|break|fail)\w*\b"]
+PR_REF = re.compile(r"(?<![\w/])#(\d{1,6})\b")
+FOLLOWUP_BODY_CAP = 4000
+
+
+def followup_signals(texts: list[str], pr: int | None, known_prs: set[int]) -> list[str]:
+    """Why a unit reads as a follow-up of an earlier one: the phrases found in its title, commit subjects and PR body,
+    and the earlier units (`#N`) its text names. Empty when there is no phrase: a bare `#N` is no signal."""
+    text = "\n".join(t[:FOLLOWUP_BODY_CAP] for t in texts if t)
+    found = words(text, FOLLOWUP)
+    if not found:
+        return []
+    refs = sorted({int(m) for m in PR_REF.findall(text) if int(m) in known_prs and (pr is None or int(m) < pr)})
+    return found[:3] + ([f"names earlier {', '.join('#' + str(n) for n in refs[:3])}"] if refs else [])
+
+
+def followup_phase(worked: list[Unit], known_prs: set[int], bodies: dict | None, promote: bool) -> list[dict]:
+    """Units the regex calls no fix but whose text reads as a follow-up (followup_signals): candidates, in timeline order.
+    `promote` (the run has no likely fix at all) works them as fixes, with the signals as the reason, so a chain of
+    follow-up PRs whose titles never say "fix" still gets cases and a plan. Otherwise they are only listed."""
+    out = []
+    for u in worked:
+        if u.is_fix or u.boundary or u.verdict == "removal" or "docs-only" in u.tags or "tests-only" in u.tags:
+            continue
+        signals = followup_signals([u.title] + [c["subject"] for c in u.commits] + [(bodies or {}).get(u.pr, "")], u.pr, known_prs)
+        if not signals or (starts_as_feature(u.title) and not any(s.startswith("names earlier") for s in signals)):
+            continue
+        u.tags.append("follow-up-candidate")
+        if promote:
+            u.is_fix, u.why = True, ["follow-up signal: " + ", ".join(signals) + " (candidate, inferred)"] + u.why
+            if not any(c.get("is_fix") for c in u.commits):
+                for c in u.commits:
+                    c["is_fix"] = not (CHORE.search(c["subject"]) or BUMP.search(c["subject"]))
+        out.append({"unit": u.label(), "signals": signals, "worked_as_fix": promote})
+    return out
+
+
+def find_unit(token: str, units: list[Unit], owner: dict, span: int, flag: str = "--unit") -> Unit:
+    """The unit a `--unit`/`--treat-as-fix` value names: '#N', a PR number, or a sha prefix of the unit or of a commit in it."""
+    want = token.lstrip("#")
+    hit = None
+    if token.startswith("#") or (want.isdigit() and len(want) < 7):
+        hit = next((u for u in units if u.pr is not None and str(u.pr) == want), None)
+    if not hit and len(want) >= 4:
+        matches = {owner[s].sha: owner[s] for s in owner if s.startswith(want.lower())}
+        if len(matches) > 1:
+            raise AmbiguousUnit(f"{flag} {token} is ambiguous: it matches " + ", ".join(
+                f"{m.label()} ({m.sha[:12]})" for m in matches.values()) + "; give more characters of the sha")
+        hit = next(iter(matches.values()), None)
+    if not hit:
+        raise RuntimeError(f"no unit {token} in the last {span} first-parent units (raise --history)")
+    return hit
+
+
+def mark_as_fix(u: Unit, reason: str) -> None:
+    """Work a unit the caller named as a fix: its non-housekeeping commits are its fixes (as for a fix title)."""
+    u.is_fix, u.why = True, [reason] + u.why
+    for c in u.commits:
+        c["is_fix"] = c.get("is_fix", False) or not (CHORE.search(c["subject"]) or BUMP.search(c["subject"]))
+
+
 def investigate(repo: str, ref: str = "HEAD", since: str | None = None, limit: int = 200,
                 max_blame: int = 400, min_lines: int = 3, history: int = 500,
-                unit: str | None = None, path: str | list[str] | None = None,
+                unit: str | list[str] | None = None, path: str | list[str] | None = None,
                 roots: set[str] | None = None, workers: int | None = None,
                 cache_dir: str | None = None, use_cache: bool = True,
                 excludes: list[str] | None = None, github: bool = False, gh_run=None,
                 refresh_github: bool = False, gh_now=None, decision_model: str | None = None,
-                decision_cut: float = decide.DEFAULT_CUT, decide_post=None) -> dict:
-    """`github`: read each PR of the work window through gh (labels, closing issues; gh_enrich) before blame;
+                decision_cut: float = decide.DEFAULT_CUT, decide_post=None, treat_as_fix: list[str] | None = None) -> dict:
+    """`unit`: one unit, or a list (the union is worked, each as a fix). `treat_as_fix`: units of the work window that
+    are worked as fixes without narrowing it (a chain of follow-ups whose titles the regex cannot read).
+    `github`: read each PR of the work window through gh (labels, closing issues; gh_enrich) before blame;
     off by default for library callers. `gh_run`: the gh runner (tests pass a mock). `workers`: git calls in flight (default min(8, cpus)). `cache_dir`/`use_cache`: the blame cache
     (default <git dir>/inspector/cache). `excludes`: pathspecs left out of blame diffs and the copies
     search (default: effective_excludes(path, roots)). `refresh_github`: skip reading the gh cache (still written);
@@ -971,20 +1040,18 @@ def investigate(repo: str, ref: str = "HEAD", since: str | None = None, limit: i
             judge(u)
 
     work_shas = {s for s in work_list if s in by_sha}
-    if unit:
-        want = unit.lstrip("#")
-        hit = None
-        if unit.startswith("#") or (want.isdigit() and len(want) < 7):
-            hit = next((u for u in units if u.pr is not None and str(u.pr) == want), None)
-        if not hit and len(want) >= 4:
-            matches = {owner[s].sha: owner[s] for s in owner if s.startswith(want.lower())}
-            if len(matches) > 1:
-                raise AmbiguousUnit(f"--unit {unit} is ambiguous: it matches " + ", ".join(
-                    f"{m.label()} ({m.sha[:12]})" for m in matches.values()) + "; give more characters of the sha")
-            hit = next(iter(matches.values()), None)
-        if not hit:
-            raise RuntimeError(f"no unit {unit} in the last {max(history, limit)} first-parent units (raise --history)")
-        work_shas = {hit.sha}
+    span = max(history, limit)
+    named = [unit] if isinstance(unit, str) else list(unit or [])
+    named_hits = [find_unit(t, units, owner, span) for t in named]
+    if named_hits:
+        work_shas = {h.sha for h in named_hits}
+    treat_hits = []
+    for t in treat_as_fix or []:
+        h = find_unit(t, units, owner, span, "--treat-as-fix")
+        if h.sha not in work_shas:
+            raise RuntimeError(f"--treat-as-fix {t} names {h.label()}, which is not in the work window "
+                               f"(widen it with --max or --since, or add --unit {t})")
+        treat_hits.append((t, h))
     if path:
         work_shas = {s for s in work_shas if any(in_scope(f["path"], path) for f in by_sha[s].files)}
     ignore, ignore_id = None, ""
@@ -1011,13 +1078,19 @@ def investigate(repo: str, ref: str = "HEAD", since: str | None = None, limit: i
     decision_meta = None
     if decision_model:
         decision_meta = decision_phase(worked, decision_model, decision_cut, gh_warnings, decide_post)
-    if unit and worked and not worked[0].is_fix and worked[0].verdict != "removal":
-        # Named with --unit: the caller asks for this unit's culprits, so it is worked as a fix (SKILL.md: a fix the
-        # verdict missed is collected in a run of its own). Before 2026-11-25 such a unit got no case and no plan.
-        u = worked[0]
-        u.is_fix, u.why = True, [f"named with --unit {unit}"] + u.why
-        for c in u.commits:
-            c["is_fix"] = c.get("is_fix", False) or not (CHORE.search(c["subject"]) or BUMP.search(c["subject"]))
+    # Named with --unit: the caller asks for these units' culprits, so each is worked as a fix (SKILL.md: a fix the verdict
+    # missed is collected in a run of its own). Before 2026-11-25 such a unit got no case and no plan. --treat-as-fix names
+    # units of the window the same way without narrowing it.
+    named_sha = {h.sha: t for t, h in zip(named, named_hits)}
+    named_sha.update({h.sha: f"--treat-as-fix {t}" for t, h in treat_hits})
+    for u in worked:
+        if u.sha in named_sha and not u.is_fix and u.verdict != "removal":
+            how = named_sha[u.sha]
+            mark_as_fix(u, f"named with {how if how.startswith('--') else '--unit ' + how}")
+    follow_ups = []
+    if not named_hits:
+        known_prs = {u.pr for u in units if u.pr is not None}
+        follow_ups = followup_phase(worked, known_prs, gh_bodies, promote=not any(u.is_fix for u in worked))
     jobs = [(u, c) for u in worked if u.is_fix and u.verdict != "removal" for c in u.commits if c.get("is_fix")]
 
     def parent_of(c) -> str:
@@ -1114,6 +1187,8 @@ def investigate(repo: str, ref: str = "HEAD", since: str | None = None, limit: i
         "unit": unit, "path": path, "shallow": shallow, "truncated": truncated, "warnings": warnings,
         **({"decision_model": decision_meta} if decision_meta else {}),
         "units": len(worked), "fixes": len(fixes),
+        **({"follow_up_candidates": follow_ups} if follow_ups else {}),
+        **({"treat_as_fix": [h.label() for _, h in treat_hits]} if treat_hits else {}),
         "fix_of_fix": [u.label() for u in fixes if u.fix_of_fix],
         "multi_component_fixes": [u.label() for u in fixes if "multi-component" in u.tags],
         "hotspot_files": hot.most_common(15),
@@ -1599,8 +1674,27 @@ def why_cell(u: dict) -> str:
     return "; ".join(u["why"] + [gh_note(u["gh"])])[:110].replace("|", "/")
 
 
+def follow_up_note(r: dict) -> str:
+    """What the follow-up signals did to the fix count, so a run with no likely fix does not end silently."""
+    cands = r.get("follow_up_candidates") or []
+    treated = r.get("treat_as_fix") or []
+    note = ""
+    if treated:
+        note += f"; named as fixes with --treat-as-fix: {', '.join(treated)}"
+    if cands and cands[0]["worked_as_fix"]:
+        note += (f"; 0 likely fixes by title, {len(cands)} candidate{'s' if len(cands) != 1 else ''} by follow-up signals worked as fixes "
+                 f"({', '.join(c['unit'] for c in cands[:8])}); the reason is on each unit, read the diff before you call anything a bug")
+    elif cands:
+        note += (f"; {len(cands)} more candidate{'s' if len(cands) != 1 else ''} by follow-up signals, not worked "
+                 f"({', '.join(c['unit'] for c in cands[:8])}): name them with --treat-as-fix to work them")
+    elif r["fixes"] == 0 and not r.get("unit"):
+        note += ("; no unit says fix and none reads as a follow-up: if this history is a chain of follow-ups, name units with "
+                 "--treat-as-fix '#N' (repeatable) or work them with --unit '#N' --unit '#M'")
+    return note
+
+
 def markdown(r: dict) -> str:
-    scope = ", ".join(x for x in [f"since {r['since']}" if r["since"] else "", f"unit {r['unit']}" if r["unit"] else "",
+    scope = ", ".join(x for x in [f"since {r['since']}" if r["since"] else "", f"unit {', '.join(r['unit']) if isinstance(r['unit'], list) else r['unit']}" if r["unit"] else "",
                                   f"path {', '.join(snapshot.path_list(r['path']))}" if r["path"] else ""] if x)
     L = [f"# Evidence: {r['repo']} ({r.get('ref_requested', r['ref'])} = {r['ref_sha'][:12]}{', ' + scope if scope else ''})", ""]
     if r.get("snapshot"):
@@ -1608,7 +1702,7 @@ def markdown(r: dict) -> str:
         L += [f"Inspector {plugin['version']} · fingerprint {plugin['fingerprint'][:12]}",
               f"Plugin files: `{plugin['path']}`", ""]
     L += [f"> **Warning**: {w}" for w in r["warnings"]] + ([""] if r["warnings"] else [])
-    L += [f"- Units in the work window: {r['units']}; likely fixes: {r['fixes']}",
+    L += [f"- Units in the work window: {r['units']}; likely fixes: {r['fixes']}" + follow_up_note(r),
           f"- Fix-of-fix (a fix changed lines an earlier fix wrote) `↺`: {', '.join(r['fix_of_fix']) or 'none'}",
           f"- Fixes spanning 2+ components: {', '.join(r['multi_component_fixes']) or 'none'}",
           f"- Fix tags: {', '.join(f'{t} {n}' for t, n in r['fix_tags']) or 'none'}", ""]
@@ -1655,7 +1749,7 @@ def triage(r: dict, budget: int = 12, random_picks: int | None = None) -> list[s
     """The skill's order for cases: fix-of-fix units, then multi-component fixes, then fixes in the
     top 5 hotspot files; the last slots (2 of a budget of 8 or more, 1 of 4-7) go to fixes the order doesn't reach,
     picked by a seed from the ref, so a rerun picks the same."""
-    fixes = [u for u in r["timeline"] if u["is_fix"] and "docs-only" not in u["tags"]]
+    fixes = [u for u in r["timeline"] if u["is_fix"] and "docs-only" not in u["tags"] and "tests-only" not in u["tags"]]
     hot = {p for p, _ in r["hotspot_files"][:5]}
     order: list[str] = []
     for want in (lambda u: u["fix_of_fix"], lambda u: "multi-component" in u["tags"],
@@ -1937,7 +2031,12 @@ def main(argv=None) -> int:
     ap.add_argument("--since", help="a ref (tag, sha) or a date YYYY-MM-DD: the work window starts after it")
     ap.add_argument("--max", type=int, default=200, help="most first-parent units in the work window")
     ap.add_argument("--history", type=int, default=500, help="first-parent units blame results are mapped to")
-    ap.add_argument("--unit", help="work one unit only: '#N' or a sha (of the merge or of a commit inside it)")
+    ap.add_argument("--unit", action="append",
+                    help="work this unit only: '#N' or a sha (of the merge or of a commit inside it). Repeatable: --unit '#4' --unit '#7' "
+                         "works exactly those units, each as a fix. --dossier, --show and --file take one")
+    ap.add_argument("--treat-as-fix", action="append", default=[], metavar="#N",
+                    help="work this unit of the window as a fix although the verdict says no (repeatable; the window is not narrowed). "
+                         "For a chain of follow-up PRs whose titles do not say fix")
     ap.add_argument("--path", action="append",
                     help="work only the units that touch this path prefix (repeatable: --path a/ --path b/ works the union)")
     ap.add_argument("--component-root", action="append", default=[],
@@ -1982,6 +2081,10 @@ def main(argv=None) -> int:
     a.path = snapshot.scope_path(a.path)
     repo_override = a.repo
     a.repo = a.repo or "."
+    if a.unit and len(a.unit) > 1 and (a.dossier or a.show):
+        print(f"evidence.py: --dossier and --show print one unit; --unit was given {len(a.unit)} times "
+              f"({', '.join(a.unit)}): name one", file=sys.stderr)
+        return 2
     if a.show:
         saved = a.json or (os.path.join(a.out, "evidence.json") if a.out else None)
         if not saved or not os.path.exists(saved):
@@ -2021,11 +2124,11 @@ def main(argv=None) -> int:
     Timing.reset(a.timing or os.environ.get("INSPECTOR_TIMING") == "1")
     try:
         r = investigate(a.repo, a.ref, a.since, a.max, a.max_blame_lines, a.min_lines, a.history,
-                        a.unit, a.path, MONOREPO_ROOTS | set(a.component_root), a.workers,
+                        a.unit if a.unit and len(a.unit) > 1 else (a.unit[0] if a.unit else None), a.path, MONOREPO_ROOTS | set(a.component_root), a.workers,
                         a.cache_dir, not a.no_cache,
                         effective_excludes(a.path, a.component_root, a.exclude, not a.no_default_excludes),
                         github=not a.no_github, refresh_github=a.refresh_github,
-                        decision_model=a.decision_model, decision_cut=a.decision_cut)
+                        decision_model=a.decision_model, decision_cut=a.decision_cut, treat_as_fix=a.treat_as_fix)
     except AmbiguousUnit as e:
         print(f"evidence.py: {e}", file=sys.stderr)
         return 2

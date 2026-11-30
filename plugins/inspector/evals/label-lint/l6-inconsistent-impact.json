@@ -9,6 +9,8 @@
     "impact": {
       "what": "x",
       "level": "unverified"
-    }
+    },
+    "probe_input_source": "a file name in the repository",
+    "platforms": "Linux, Python 3.12"
   }
 ]

@@ -34,6 +34,15 @@ A claim whose truth depends on host or runtime behaviour not observed in this se
 
 Every factual sub-claim in a lead's `what` (for example "also after reload", "fails for format X") must have been traced or run. An untraced sub-claim is dropped from `what` or moved to `not_verified` (optional list of short strings). `not_verified` is printed under the impact and never counts as a level.
 
+## probe_input_source and platforms
+
+A `reproduced` lead carries two more fields, so a reader can tell a bug a normal clone triggers from one only a hand-built input does:
+`probe_input_source`, who or what controls the failing input and how it reaches the path (`a file name in the repository`, `a
+hand-written settings file`, `a --flag only the owner passes`), and `platforms`, where it was run (`Linux, Python 3.12`; a list is fine).
+A failure that holds on one OS only says so there. `lint_leads.py` rule L10 warns when a `reproduced` lead lacks either. The
+verifier re-runs a reproduced lead's probe with an input a normal clone can produce, and records what it did in `probe_check`; when the
+failing input cannot be produced that way, it corrects the lead's `reach` or labels it, and says why.
+
 ## probe
 
 A lead at level `reproduced` or `read` carries `probe`: the exact input and output, or the command run, or the path:line read, in one line. For a headline claim about an external tool or format (a CLI flag, an escape format, a template), the probe is the command that checked it (for example the tool's `--help`). A headline claim with no probe goes to `not_verified`. handoff.py prints `probe: ...` under the impact and warns on stderr when a `reproduced` or `read` lead has none.

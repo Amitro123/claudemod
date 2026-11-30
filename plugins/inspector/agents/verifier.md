@@ -60,7 +60,10 @@ verdict. No `probe_file`: leave `probe_check` out.
 1. Does the mechanism exist at that ref: the code at `where`, as the lead describes it?
 2. Can a real run hit it: who calls it, with what input, behind which flag or condition? That
    decides `reach` (`default-on`, `conditional`, `opt-in`, `unknown`; see references/labels.md).
-3. Reproduce it with your own probe where that is cheap. Say what the probe was and what it printed.
+3. Reproduce it with your own probe where that is cheap. Say what the probe was and what it printed. For a lead the reader marked
+   `reproduced`, re-run it with an input a normal clone can produce (its `probe_input_source` says what the reader used) and on a
+   platform you name; when the failing input cannot arise from a clone, or the failure held on one OS only, say so in `evidence`
+   and correct `reach` (and `reach_when`) instead of confirming it as written.
 4. Does an existing test cover it? Name the test, and say whether it exercises behaviour
    (`behavioral`) or pins text (`text-pin`).
 5. Check the headline claim and each sub-claim separately (the mechanism, the trigger, the impact,
@@ -82,13 +85,13 @@ not thereby verified; a verdict needs evidence you ran or read.
 ## Output
 
 Write a JSON array to the caller's file, one object per lead in the chunk:
-`[{"where": "<exact where>", "verdict": "REAL", "evidence": "<probe and result, or code read, at path:line>",
+`[{"id": "<the lead's id>", "where": "<exact where>", "verdict": "REAL", "evidence": "<probe and result, or code read, at path:line>",
 "corrected": {"category": "...", "reach": "...", "test_kind": "..."}, "false_claims": ["..."],
 "unverifiable": ["<what would settle it>"]}]`. For a lead with `probe_file`, add
 `"probe_check": {"read_first": true, "ran": "yes | no: why", "exercises_claim": "yes | no | partly: why",
 "observed": "<what it printed>", "independent": "<your own probe or variation and what it printed, or the code path at path:line>"}`.
 When your prompt names a `docs-answers.json`, read it first: where the documentation settles a lead's host doubt, give the
-verdict it supports and cite the source; `not stated` leaves the doubt. Keep `where` exactly as given: it is the join key. Leave `corrected` empty when the labels hold.
+verdict it supports and cite the source; `not stated` leaves the doubt. Keep `where` exactly as given, and echo each lead's `id`: the verdicts join on `id` first and on `where` second (two leads may share a `where`). Leave `corrected` empty when the labels hold.
 A lead whose `change` holds a query that you ran read-only: put `"query_run": {"mode": "read-only", "status": "executed", "observed": "<result summary>"}` in `corrected`; if you did not run it, say so in `unverifiable`.
 
 Reply with a table (where, verdict, one line why, labels changed) and anything you could not

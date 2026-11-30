@@ -1,0 +1,14 @@
+[
+  {
+    "where": "src/a.py:7",
+    "what": "the parser crashes on a name with a trailing space",
+    "level": "reproduced",
+    "reach": "default-on",
+    "category": "broken-flow",
+    "probe": "python probe.py ' a' -> IndexError",
+    "impact": {
+      "what": "the scan stops",
+      "level": "reproduced"
+    }
+  }
+]

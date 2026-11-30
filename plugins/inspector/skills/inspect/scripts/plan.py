@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Write the RUN PLAN of an inspector run into its run folder. Stdlib only, deterministic, fail-closed.
 
-    python plan.py --run <run folder> [--phase collect|verify] [--case-file <path>] [--drop '#N' ...] [--per-case]
+    python plan.py --run <run folder> [--phase collect|verify] [--case-file-path <path>] [--drop '#N' ...] [--per-case]
     python plan.py --run <run folder> --status
 
 `--phase collect` (default) reads the collector's `evidence.json` and `cases/` and writes, under
@@ -17,6 +17,7 @@ nothing is left, 1 when something is).
 `--phase verify` (after merge_cards.py wrote `<run>/leads.json`) also chunks the leads, 8 each (9 where that saves a verifier for one or two left-over leads)
 and each `where` kept exactly, into `plan/chunk-<k>.json` and `verifier-<k>.prompt.md` (plus
 `docs-checker.prompt.md` when a lead needs a host check), and extends plan.md and expect.json.
+`--case-file-path` only names where the investigator writes the case file (it was `--case-file`, still accepted with a warning).
 `--drop '#N'` (repeatable) leaves out a case whose fix verdict the main conversation corrected; the other
 cases keep their numbers (dossier and card ids), `expect.json` records `dropped`, and `--phase verify`
 without `--drop` keeps the earlier drops (and `--per-case`).
@@ -142,7 +143,7 @@ class Ctx:
         self.skill_root = posix(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
         self.plan = f"{self.run}/plan"
         if case_file is not None and re.search(r"[\x00-\x1f]", case_file):
-            raise Invalid("--case-file has control characters")
+            raise Invalid("--case-file-path has control characters")
         self.case_file = posix(case_file) if case_file else f"{self.run}/case-file.md"
 
     def script(self, name: str) -> str:
@@ -351,11 +352,13 @@ def python_cmd(windows: bool | None = None) -> str:
     return "python" if (os.name == "nt" if windows is None else windows) else "python3"
 
 
-def verifier_prompt(c: Ctx, k: int, wheres: list[str], docs: bool = False) -> str:
+def verifier_prompt(c: Ctx, k: int, wheres: list[str], docs: bool = False, ids: list[str] | None = None) -> str:
     return "\n".join([
         f"Repository: {c.repo}. Ref: {c.ref} (read code only at that ref).",
         f"Leads: {c.plan}/chunk-{k}.json, the whole file is your chunk. Its `where` values, exactly:",
-        json.dumps(wheres, ensure_ascii=False), f"Verdict file: {c.run}/verdicts-{k}.json, written as {STRICT_JSON}.",
+        json.dumps(wheres, ensure_ascii=False),
+        *([f"Their ids, in the same order (put each lead's id in its verdict, next to `where`): {json.dumps(ids)}."] if ids else []),
+        f"Verdict file: {c.run}/verdicts-{k}.json, written as {STRICT_JSON}.",
         f"Run folder: {c.run}; a lead's `probe_file.path` (the reader's saved probe) is relative to it. Do not run a "
         "probe whose lead has `probe_file_problems`. Read a saved probe whole before you run it, run it only from a copy in "
         "a temp folder (not a sandbox: it keeps your network and file access), and report what you did in `probe_check`; "
@@ -581,6 +584,9 @@ def build_verify(c: Ctx, files: dict) -> dict:
         leads = leadsio.read_leads_json(lp)
     except leadsio.LeadsError as e:
         raise Invalid(f"{posix(lp)}: {str(e).split(': ', 1)[-1]}")
+    # The chunk files stay the leads, verbatim. A lead's id is the one merge_cards.py wrote, else L<position> in leads.json; the
+    # verifier prompt lists the ids beside the `where` values, so a verdict can name its lead (merge_verdicts.py joins on id first).
+    lead_ids = {id(x): leadsio.lead_id(x, n) for n, x in enumerate(leads, 1)}
     qs = host_questions(leads)
     asked = {w for w, _ in qs}
     # The leads with a documentation question go last, so they share the last chunk(s): those verifiers start after the
@@ -592,7 +598,7 @@ def build_verify(c: Ctx, files: dict) -> dict:
     for k, ch in enumerate(chunks, 1):
         docs = any(x["where"] in asked for x in ch)
         files[f"chunk-{k}.json"] = json.dumps(ch, ensure_ascii=False, indent=2) + "\n"
-        files[f"verifier-{k}.prompt.md"] = verifier_prompt(c, k, [x["where"] for x in ch], docs)
+        files[f"verifier-{k}.prompt.md"] = verifier_prompt(c, k, [x["where"] for x in ch], docs, [lead_ids[id(x)] for x in ch])
         meta.append({"id": str(k), "chunk": f"plan/chunk-{k}.json", "verdicts": f"verdicts-{k}.json", "size": len(ch)})
         if docs:
             waits.add(f"verifier-{k}.prompt.md")
@@ -936,6 +942,17 @@ def status(run: str) -> tuple[int, str]:
     return (1 if left or steps else 0), "\n".join(L) + "\n"
 
 
+class _CaseFileFlag(argparse.Action):
+    """`--case-file` sounds like it picks cases; it only says where the case file is written, so it was renamed
+    `--case-file-path`. The old spelling still works and says so on stderr."""
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        if option_string == "--case-file":
+            print("plan.py: --case-file is renamed --case-file-path (it sets where the case file is written, it does not "
+                  "select cases); the old spelling still works", file=sys.stderr)
+        setattr(namespace, self.dest, values)
+
+
 def main(argv=None) -> int:
     for stream in (sys.stdout, sys.stderr):      # a console in a legacy codepage cannot encode what agents write
         if hasattr(stream, "reconfigure"):
@@ -943,7 +960,9 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--run", required=True, help="the run folder (the collector's --out)")
     ap.add_argument("--phase", choices=("collect", "verify"), default="collect")
-    ap.add_argument("--case-file", help="where an investigator writes the case file (default <run>/case-file.md)")
+    ap.add_argument("--case-file-path", "--case-file", dest="case_file", action=_CaseFileFlag, metavar="PATH",
+                    help="where an investigator writes the case file (default <run>/case-file.md). It does not select cases (--drop leaves "
+                         "one out); `--case-file` is the old spelling, still accepted, and warns")
     ap.add_argument("--drop", action="append", help="a case label to leave out, e.g. '#73' (repeatable)")
     ap.add_argument("--per-case", action="store_true", help="one case reader per case (from 3 cases) instead of the lean default")
     ap.add_argument("--reader", type=int, metavar="K", help="required with --claim: the claiming reader; refused while it holds an unfinished case")

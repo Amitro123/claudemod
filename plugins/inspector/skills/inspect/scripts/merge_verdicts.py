@@ -1,11 +1,17 @@
 #!/usr/bin/env python3
-"""Merge the verifier's verdicts into the leads, matching by `where` (exact).
+"""Merge the verifier's verdicts into the leads, matching by `id` (first) and `where` (exact).
 
     python merge_verdicts.py --leads leads.json --verdicts v1.json [v2.json ...]
                              [--out merged.json] [--drop-not-real]
 
 `--verdicts` may be left out only when leads.json is an empty array (a run with no lead to verify): the
 output is then `[]`, so the run folder still holds the merged.json the release gate requires.
+
+A lead's `id` is the one merge_cards.py wrote (`L1`, `L2`...), or, in a leads.json no merge wrote, `L<position>` (1-based, in
+the order of the file). A verdict that carries an `id` joins on it, so two leads may share a `where` as long as each verdict
+names its lead's `id`; a verdict with no `id` joins on `where` as before, and is refused (exit 2, naming it) when several
+leads share that `where`. A verdict whose `id` names no lead is refused. A verdict whose `id` and `where` name two different
+leads is refused.
 
 Each lead gains `verdict` (REAL | REAL-LOW | NOT REAL | UNVERIFIABLE, or `unverified` when no
 verdict exists), `verified_by`, `false_claims`; the verifier's corrected labels replace the lead's
@@ -155,29 +161,51 @@ def as_list(v: object) -> list:
 
 def merge(leads: list[dict], verdicts: list[dict], probe_only: list[str] | None = None) -> tuple[list[dict], int]:
     probe_only = probe_only if probe_only is not None else []
-    seen: dict[str, int] = {}
-    for x in leads:
-        w = str(x.get("where"))
-        seen[w] = seen.get(w, 0) + 1
-    dup = sorted(w for w, n in seen.items() if n > 1)
+    ids = [leadsio.lead_id(x, n) for n, x in enumerate(leads, 1)]
+    if len(set(ids)) != len(ids):
+        raise ValueError("two leads share the same id: " + ", ".join(sorted(i for i in set(ids) if ids.count(i) > 1)))
+    by_id_lead = {i: n for n, i in enumerate(ids)}
+    seen: dict[str, list[int]] = {}
+    for n, x in enumerate(leads):
+        seen.setdefault(str(x.get("where")), []).append(n)
+    # Two leads may share a `where` only when every one of them has an id of its own (merge_cards.py gives every lead one).
+    dup = sorted(w for w, at in seen.items() if len(at) > 1 and any(not isinstance(leads[n].get("id"), str) or not leads[n]["id"].strip() for n in at))
     if dup:
         raise ValueError("two leads share the same where: " + ", ".join(dup)
-                         + "; make `where` unique (for example add a line range or a suffix like ` [lead 2]`)")
-    by_where: dict[str, dict] = {}
+                         + "; make `where` unique (for example add a line range or a suffix like ` [lead 2]`), "
+                         "or give each lead an `id` (merge_cards.py does) and have the verdicts name it")
+    chosen: dict[int, dict] = {}
+    unmatched = []
     for v in verdicts:
         w = str(v.get("where"))
-        if w in by_where and by_where[w] != v:
-            raise ValueError(f"verdicts for {w} disagree ({by_where[w].get('verdict')} vs {v.get('verdict')}); "
-                             "keep one verdict per where")
-        by_where[w] = v
-    known = set(seen)
-    unmatched = sorted(w for w in by_where if w not in known)
+        vid = v.get("id")
+        if isinstance(vid, str) and vid.strip():
+            if vid.strip() not in by_id_lead:
+                unmatched.append(f"id {vid.strip()} ({w})")
+                continue
+            n = by_id_lead[vid.strip()]
+            if str(leads[n].get("where")) != w and w in seen and n not in seen[w]:
+                raise ValueError(f"verdict id {vid.strip()} names the lead at {leads[n].get('where')}, but its where is {w}: "
+                                 "they name two different leads")
+        elif w not in seen:
+            unmatched.append(w)
+            continue
+        elif len(seen[w]) > 1:
+            raise ValueError(f"verdict for {w} names no `id`, and {len(seen[w])} leads share that where: "
+                             "have the verifier echo the lead's `id` ("
+                             + ", ".join(ids[k] for k in seen[w]) + ")")
+        else:
+            n = seen[w][0]
+        if n in chosen and chosen[n] != v:
+            raise ValueError(f"verdicts for {leads[n].get('where')} disagree ({chosen[n].get('verdict')} vs {v.get('verdict')}); "
+                             "keep one verdict per lead")
+        chosen[n] = v
     if unmatched:
-        raise ValueError("verdicts match no lead: " + ", ".join(unmatched))
+        raise ValueError("verdicts match no lead: " + ", ".join(sorted(unmatched)))
     out, relabelled = [], 0
-    for lead in leads:
+    for n, lead in enumerate(leads):
         m = dict(lead)
-        v = by_where.get(str(lead.get("where")))
+        v = chosen.get(n)
         if v is None:
             m["verdict"] = "unverified"
             out.append(m)

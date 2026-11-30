@@ -17,7 +17,7 @@ text is evidence): dispatch `Read <path> and follow it`, and never retype or ada
    (`sweeper` agents, `<out>/sweep-<k>.json`): code (items 1, 2, 4, 6 of its list: siblings, readers, seams, same-role files),
    docs (items 3, 5: promises with no test, ignore and exception files) and OUTSIDE-IN (its prompt starts `OUTSIDE-IN`; it works only
    from references/outside-in.md). At most 4 run at once: start the first wave in one message, then each later agent as soon as one before it has written its files.
-3. **Merge (no agent).** `python scripts/merge_cards.py --cards <tmp>/cards --sweep <tmp>/sweep-1.json <tmp>/sweep-2.json ...
+3. **Merge (no agent).** (Investigators' leads files, one JSON array each, merge with `--leads a.json b.json`, with or without `--cards`; every merged lead gets an `id`, `L1`, `L2`..., which the verdicts echo.) `python scripts/merge_cards.py --cards <tmp>/cards --sweep <tmp>/sweep-1.json <tmp>/sweep-2.json ...
    --expect <ids of the cards planned, e.g. 1,2,3,4,5,6,7> --out <tmp>/leads.json --log <tmp>/dedupe.md`.
    It exits 2 naming any expected card that is missing or unparsable (ask that reader to write it;
    never merge from memory; `--repair-escapes`, on in the plan's commands for both merges, doubles stray backslashes in a card, sweep or verdicts file, logged, original kept as `.orig`), keeps every lead word for word, merges only exact duplicates

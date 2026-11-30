@@ -18,6 +18,7 @@ import sys
 PROBE_DIR = "probes"
 PROBE_KEYS = ("path", "leads", "ref", "command", "requires", "expect")
 LEAD_SUFFIX_RE = re.compile(r" \[lead \d+\]$")
+ID_RE = re.compile(r"^L[1-9]\d*$")
 # A flag a model wrote as text can be a spelling of false: the schema shows `false | true | the question`.
 NOT_SET = ("", "false", "no", "none", "null", "0")
 
@@ -68,6 +69,23 @@ def normalize_labels(lead: dict, who: str = "") -> list[str]:
             notes.append(f"{tag}{lead.get('where')}: reach '{' '.join(r.split())[:60]}' is not one of {', '.join(REACHES)}; "
                          "set to unknown, the text kept in reach_when")
     return notes
+
+
+def lead_id(lead: dict, position: int) -> str:
+    """The id of the lead at `position` (1-based) in its leads.json: the `id` it carries, else `L<position>`.
+    A leads.json that no merge wrote has no ids; the position names them the same way every time."""
+    own = lead.get("id")
+    return own.strip() if isinstance(own, str) and own.strip() else f"L{position}"
+
+
+def assign_ids(leads: list[dict]) -> list[dict]:
+    """Give every lead its id (`L1`, `L2`, ... in the order of the list), in place. The id names a lead inside that leads.json
+    (verdicts match on it first, `where` second); it is not kept across a re-merge that reorders the leads."""
+    for n, lead in enumerate(leads, 1):
+        if lead.get("id") not in (None, "", f"L{n}"):
+            lead.setdefault("id_as_written", lead["id"])
+        lead["id"] = f"L{n}"
+    return leads
 
 
 def flag_set(v: object) -> bool:

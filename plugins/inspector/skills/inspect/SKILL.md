@@ -149,7 +149,7 @@ It is a lead sheet, not a verdict:
 - **The fix verdict reads titles and commit subjects.** It misses a fix whose title only
   describes the new behaviour ("the toast shows once") and can take a feature with "fix" in its
   title. Read the title list of every unit (one line each, in `evidence.md`) and correct the
-  verdict where the title says otherwise. The corrected count is the one the case file reports.
+  verdict where the title says otherwise. The corrected count is the one the case file reports. Follow-ups: references/follow-ups.md.
 - **introduced_by is the last writer of a line.** That is the culprit only when the line was the
   bug. Blame follows renames and moves within a file, and skips whitespace-only changes. It is
   fooled by a reformat across files, a copy, or a move between files. A fix that only adds lines

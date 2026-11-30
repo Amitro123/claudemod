@@ -2,6 +2,7 @@
 """Merge case cards and sweeper leads into leads.json, deterministically. Stdlib only.
 
     python merge_cards.py --cards <folder> [--sweep a.json b.json ...] --expect 1,2,3 --out leads.json [--log dedupe.md] [--repair-escapes]
+    python merge_cards.py --leads a.json [b.json ...] [--cards <folder> --expect 1,2,3] --out leads.json
 
 `--expect` lists the card ids: each must exist as `<folder>/<id>.json` and parse, else exit 2 naming
 them before anything is written. A stub card (`"status": "in-progress"`: its reader stopped) is merged,
@@ -18,6 +19,11 @@ fields; both get `possible_duplicate_of` (the other's `where`) and the log lists
 reason (`lines overlap`, `similar wording` at word similarity 0.5 or more, else `within 10 lines`, plus the
 similarity). When exact duplicates differ in other fields, the winner gains the fields it lacks and a
 conflicting value of the loser is recorded under `merged_variants`; nothing is dropped silently.
+`--leads` (repeatable) takes the leads files of several investigators (each a JSON array: the block an investigator hands back), merged with
+the same exact-duplicate, possible-duplicate and suffix rules as cards and sweeps; each lead's `found_by` is `investigator`
+(`investigator-<k>` for the k-th of several files). With `--leads` alone, `--cards` and `--expect` may be left out. Every lead of the
+output gets an `id`, `L1`, `L2`... in the order of the file: verdicts match on it first and on `where` second
+(merge_verdicts.py). A lead's `id` as written is kept under `id_as_written` when the merge changes it.
 Kept leads that still share a `where` get the suffix ` [lead N]` (N: their place in leads.json), so the
 verifiers and merge_verdicts.py can tell them apart; the release gate compares on the `where` without it.
 `--repair-escapes` (opt-in; default is to refuse): a card or sweeper file that fails with an invalid
@@ -191,7 +197,8 @@ def load_cards(folder: str, ids: list[str], repair: bool = False, repaired: list
     return leads
 
 
-def load_sweeps(paths: list[str], repair: bool = False, repaired: list[str] | None = None) -> list[dict]:
+def load_sweeps(paths: list[str], repair: bool = False, repaired: list[str] | None = None, found_by: str = "sweeper",
+                kind: str = "sweep") -> list[dict]:
     leads = []
     for p in paths:
         try:
@@ -201,7 +208,7 @@ def load_sweeps(paths: list[str], repair: bool = False, repaired: list[str] | No
             except ValueError as exc:
                 if not (repair and repaired is not None and repair_escapes(p, exc)):
                     raise
-                repaired.append(f"sweep ({p})")
+                repaired.append(f"{kind} ({p})")
                 with open(p, encoding="utf-8-sig") as f:
                     data = json.load(f)
         except (OSError, ValueError) as exc:
@@ -210,9 +217,9 @@ def load_sweeps(paths: list[str], repair: bool = False, repaired: list[str] | No
             raise leadsio.LeadsError(f"{p}: expected an array of leads")
         leadsio.validate_leads(data, os.path.basename(p))  # objects, and the same complete/siblings rules
         for x in data:
-            leads.append({**x, "found_by": "sweeper"})
-        print(f"sweep file {p}: {len(data)} leads", file=sys.stderr)
-    print(f"sweep files loaded: {len(paths)}", file=sys.stderr)
+            leads.append({**x, "found_by": found_by if len(paths) == 1 or found_by == "sweeper" else f"{found_by}-{paths.index(p) + 1}"})
+        print(f"{kind} file {p}: {len(data)} leads", file=sys.stderr)
+    print(f"{kind} files loaded: {len(paths)}", file=sys.stderr)
     return leads
 
 
@@ -420,10 +427,12 @@ def tally(leads: list[dict], key: str) -> str:
 def main(argv=None) -> int:
     leadsio.utf8_stdio()
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--cards", required=True, help="folder holding <id>.json cards")
+    ap.add_argument("--cards", help="folder holding <id>.json cards (with --expect)")
+    ap.add_argument("--leads", nargs="*", action="extend", default=[],
+                    help="investigators' leads files (each a JSON array of leads); every occurrence of the flag counts")
     ap.add_argument("--sweep", nargs="*", action="extend", default=[],
                     help="sweeper files (each a JSON array of leads); every occurrence of the flag counts")
-    ap.add_argument("--expect", required=True, help="comma-separated card ids, e.g. 1,2,3")
+    ap.add_argument("--expect", help="comma-separated card ids, e.g. 1,2,3 (with --cards)")
     ap.add_argument("--out", required=True)
     ap.add_argument("--log")
     ap.add_argument("--repair-escapes", action="store_true",
@@ -433,16 +442,23 @@ def main(argv=None) -> int:
                          f"those at or over --dedupe-cut; the pairs' where, what and impact leave the machine (default model {decide.DEFAULT_MODEL})")
     ap.add_argument("--dedupe-cut", type=float, default=DEDUPE_CUT)
     a = ap.parse_args(argv)
-    ids = [x.strip() for x in a.expect.split(",") if x.strip()]
-    if not ids or len(set(ids)) != len(ids) or any(not re.fullmatch(r"[\w.-]+", x) for x in ids):
+    if not a.cards and not a.leads:
+        return die("give --cards with --expect (the readers' cards), or --leads (the investigators' leads files)")
+    if bool(a.cards) != bool(a.expect):
+        return die("--cards and --expect go together: --expect lists the card ids to read from --cards")
+    ids = [x.strip() for x in (a.expect or "").split(",") if x.strip()]
+    if a.cards and (not ids or len(set(ids)) != len(ids) or any(not re.fullmatch(r"[\w.-]+", x) for x in ids)):
         return die(f"--expect needs distinct ids such as 1,2,3 (got {a.expect!r})")
     repaired: list[str] = []
     unfinished: list[str] = []
     try:
-        raw = load_cards(a.cards, ids, a.repair_escapes, repaired, unfinished) + load_sweeps(a.sweep, a.repair_escapes, repaired)
+        raw = load_cards(a.cards, ids, a.repair_escapes, repaired, unfinished) if a.cards else []
+        if a.leads:
+            raw += load_sweeps(a.leads, a.repair_escapes, repaired, "investigator", "leads")
+        raw += load_sweeps(a.sweep, a.repair_escapes, repaired)
     except leadsio.LeadsError as exc:
         return die(f"invalid input: {exc}")
-    run_dir = os.path.dirname(os.path.abspath(a.cards))
+    run_dir = os.path.dirname(os.path.abspath(a.cards or a.out))
     saved = check_probes(raw, run_dir, run_ref(run_dir))
     relabelled = [n for lead in raw for n in leadsio.normalize_labels(lead, str(lead.get("found_by")))]
     root = run_root(run_dir)
@@ -485,6 +501,7 @@ def main(argv=None) -> int:
     unparsed = [ref(i) for i, lead in enumerate(raw) if parse_where(lead.get("where")) is None]
     if unparsed:
         lines += ["", "## Unparsable where (never merged)"] + [f"- {u}" for u in unparsed]
+    leadsio.assign_ids(final)
     counts = [f"raw: {len(raw)}", f"merged: {len(raw) - len(final)}", f"final: {len(final)}",
               f"per level: {tally(final, 'level')}", f"per category: {tally(final, 'category')}",
               f"per reach: {tally(final, 'reach')}"]

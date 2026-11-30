@@ -7,7 +7,7 @@ Slow set: everything that builds a repository or runs the collector, one reposit
 import pytest
 
 # modules whose tests build repositories / run the collector, minus a few pure-logic tests inside them
-SLOW_MODULES = {"test_evidence", "test_collector_equality", "test_dossier_big", "test_github_enrich",
+SLOW_MODULES = {"test_evidence", "test_collector_equality", "test_dossier_big", "test_github_enrich", "test_followup_units",
                 "test_design_changes"}
 PURE = {"test_subject_verdict", "test_terms_are_words_hyphenated_and_numbered_without_stop_words", "test_default_excludes_are_overridden_by_path_and_component_root",
         # test_github_enrich: mocked gh, no repository
