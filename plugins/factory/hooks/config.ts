@@ -94,11 +94,13 @@ export function parseConfig(text: string | null): FactoryConfig {
   const prices = raw.prices_usd_per_mtok ?? raw.prices
   if (isObj(prices)) {
     for (const [model, p] of Object.entries(prices)) {
-      if (!isObj(p) || typeof p.input !== 'number' || typeof p.output !== 'number') {
-        warn(`prices for ${model} need numbers for input and output`)
+      // A price is a finite number, 0 or more: a negative one shows a negative cost, an infinite one an infinite one.
+      const isPrice = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0
+      if (!isObj(p) || !isPrice(p.input) || !isPrice(p.output)) {
+        warn(`prices for ${model} need finite numbers, 0 or more, for input and output; the default is kept`)
         continue
       }
-      const num = (v: unknown, d: number) => (typeof v === 'number' && v >= 0 ? v : d)
+      const num = (v: unknown, d: number) => (isPrice(v) ? v : d)
       out.prices[model] = { input: p.input, output: p.output, cacheWrite: num(p.cache_write_5m ?? p.cacheWrite, p.input * 1.25), cacheRead: num(p.cache_read ?? p.cacheRead, p.input * 0.1) }
     }
   }

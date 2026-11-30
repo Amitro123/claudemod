@@ -682,7 +682,13 @@ async function onBuilt($: EngineInterface, rid: string) {
   const r = await getRun($, rid)
   if (!r) return
   const status = await git($, ['status', '--porcelain', '-z', '-uall'], r.worktree)
-  if (status.exitCode === 0 && status.stdout.trim()) {
+  // A status git could not give is not an empty one: the builder's uncommitted edits would stay out of the
+  // branch, and the reviewers and the PR would see an older tree.
+  if (status.exitCode !== 0) {
+    await block($, rid, { on: 'builder' }, `The factory could not read the builder's worktree (git status exited ${status.exitCode}): ${tailOf(`${status.stdout}\n${status.stderr}`, 2)}. Fix the worktree, then Retry.`)
+    return
+  }
+  if (status.stdout.trim()) {
     const untracked = untrackedOf(status.stdout)
     const bySetup = new Set(r.setupFiles ?? [])
     const skipped = leftOut(untracked.filter(p => neverCommit(p) || bySetup.has(p)))
@@ -766,8 +772,13 @@ async function baseHolds($: EngineInterface, rid: string): Promise<boolean> {
   const r = await getRun($, rid)
   if (!r) return false
   const holds = await git($, ['merge-base', '--is-ancestor', r.base, 'HEAD'], r.worktree)
-  // 1: not an ancestor. Anything else (git couldn't tell) isn't held against the run.
-  if (holds.exitCode !== 1) return true
+  // 0: an ancestor. 1: not one. Anything else is git failing (a bad object, an unreadable repository): the base
+  // is unproven, and every later comparison would use it.
+  if (holds.exitCode === 0) return true
+  if (holds.exitCode !== 1) {
+    await block($, rid, { on: 'base' }, `git could not tell whether ${r.baseRef || r.base.slice(0, 12)} is under the builder's branch (exit ${holds.exitCode}): ${tailOf(`${holds.stdout}\n${holds.stderr}`, 2)}. Fix the repository, then Retry.`)
+    return false
+  }
   const refs = await git($, ['for-each-ref', '--merged', 'HEAD', '--sort=-committerdate', '--format=%(refname:short)', 'refs/heads', 'refs/remotes'], r.worktree)
   const offered = (refs.exitCode === 0 ? refs.stdout.split('\n') : []).map(x => x.trim()).filter(x => x && x !== r.branch && !x.endsWith('/HEAD') && x !== 'HEAD').slice(0, 3)
   let answer = ''
@@ -791,6 +802,7 @@ async function setBase($: EngineInterface, rid: string, ref: string): Promise<st
   const sha = await git($, ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`], r.worktree)
   if (sha.exitCode !== 0 || !sha.stdout.trim()) return `No branch or commit "${ref}" in the run's repository.`
   const under = await git($, ['merge-base', '--is-ancestor', sha.stdout.trim(), 'HEAD'], r.worktree)
+  if (under.exitCode > 1) return `git could not check whether ${ref} is under the run's branch ${r.branch} (exit ${under.exitCode}): ${tailOf(`${under.stdout}\n${under.stderr}`, 2)}`
   if (under.exitCode !== 0) return `${ref} isn't under the run's branch ${r.branch}: the work isn't on top of it.`
   await patch($, rid, cur => ({ ...cur, base: sha.stdout.trim(), baseRef: ref }))
   await record($, rid, 'base', `The run's base moved to ${ref} (${sha.stdout.trim()}).`)
@@ -1414,7 +1426,16 @@ async function syncWithBase($: EngineInterface, rid: string, r: Run): Promise<bo
   const base = prBaseOf(r)
   if (!base || forbidsPush(r.feature)) return true
   const remote = `origin/${base}`
-  await git($, ['fetch', 'origin', base], r.worktree)
+  // No origin remote: nothing to sync with. A remote that is there but cannot be fetched is not "no newer base":
+  // the check against the latest base did not happen, so the run stops. A base the remote does not have
+  // (a branch never pushed) is nothing to sync, as before.
+  if ((await git($, ['remote', 'get-url', 'origin'], r.worktree)).exitCode !== 0) return true
+  const fetched = await git($, ['fetch', 'origin', base], r.worktree)
+  if (fetched.exitCode !== 0) {
+    if (/couldn't find remote ref/i.test(fetched.stderr)) return true
+    await block($, rid, { on: 'merge' }, `The factory could not fetch ${remote} (git fetch exited ${fetched.exitCode}): ${tailOf(`${fetched.stdout}\n${fetched.stderr}`, 2)}. The branch was not checked against the latest base: repair the remote access, then Retry.`)
+    return false
+  }
   const there = await git($, ['rev-parse', '--verify', '--quiet', `${remote}^{commit}`], r.worktree)
   if (there.exitCode !== 0 || !there.stdout.trim()) return true
   const tip = there.stdout.trim()
@@ -1493,11 +1514,23 @@ const queuePath = (root: string) => `${root}/.factory/queue.json`
 async function queueOf($: EngineInterface, root: string): Promise<Queue> {
   return parseQueue(await $.fs.read(queuePath(root)).then(t => String(t), () => null))
 }
+// Runs finish at the same moment (concurrency up to five), and each update reads the whole file, changes its own
+// issue and writes the whole file back: two at once would each write over the other's entry. One update at a
+// time per queue file, in the order they arrive.
+const queueTails = new Map<string, Promise<void>>()
 async function setQueue($: EngineInterface, root: string, issue: number, state: QueueState, note = '', pr = '') {
-  const q = await queueOf($, root)
-  const was = q[String(issue)]
-  q[String(issue)] = { state, at: await isoNow($), ...(note ? { note: note.slice(0, 300) } : {}), ...(pr || was?.pr ? { pr: pr || was!.pr } : {}) }
-  await $.fs.write(queuePath(root), `${JSON.stringify(q, null, 2)}\n`).catch(() => {})
+  const file = queuePath(root)
+  const update = async () => {
+    const q = await queueOf($, root)
+    const was = q[String(issue)]
+    q[String(issue)] = { state, at: await isoNow($), ...(note ? { note: note.slice(0, 300) } : {}), ...(pr || was?.pr ? { pr: pr || was!.pr } : {}) }
+    await $.fs.write(file, `${JSON.stringify(q, null, 2)}\n`).catch(() => {})
+  }
+  const mine = (queueTails.get(file) ?? Promise.resolve()).then(update, update)
+  const tail = mine.catch(() => {})
+  queueTails.set(file, tail)
+  await mine
+  if (queueTails.get(file) === tail) queueTails.delete(file)
 }
 // GitHub's REST API, never GraphQL (which Claude Code cloud sessions refuse). The repository is origin's, read
 // from its URL: gh's own {owner}/{repo} may pick an upstream remote in a fork checkout, and then the queue would

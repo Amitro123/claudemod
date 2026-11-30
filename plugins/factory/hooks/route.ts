@@ -108,8 +108,10 @@ export const diffLines = (diff: string) =>
 // The factory's agents build and review in a worktree: pushing, publishing, deploying, rewriting
 // remotes or deleting outside it is never their job (the person opens the PR after approval). One of
 // these as a command in a Bash or PowerShell call is refused; quoted text (a commit message) doesn't
-// count, but a shell's -c string and eval's words do. A guard against an agent's mistake, not a
-// security boundary: a command built at run time (a variable, a script file) gets past it.
+// count, but a shell's -c string and eval's words do. A command built at run time (a variable, a substitution,
+// text piped into a shell, an interpreter's -c code that starts a process, xargs handing git its subcommand) is
+// refused whole, since what it runs can't be read here. A guard against an agent's mistake, not a security
+// boundary: a script file's contents still get past it.
 const FORBIDDEN: { re: RegExp; what: string; test?: (cmd: string) => boolean }[] = [
   { re: /^git\s+push\b/, what: 'git push' },
   { re: /^git\s+remote\s+(add|set-url|remove|rm|rename)\b/, what: 'changing git remotes' },
@@ -160,6 +162,21 @@ const VALUE_OPTS: Record<string, Set<string>> = {
   helm: new Set(['-n', '--namespace', '--kube-context', '--kubeconfig']),
 }
 
+// A refusal that has no command to match: commandsIn returns it, forbiddenCommand reads it as the reason.
+const DYNAMIC = '__dynamic__ '
+// A word that was quoted had its inside kept in the quotes (see commandsIn): "git" push is git push.
+const unquoteWord = (w: string) => w.replace(/^\\/, '').replace(/^(["'])(.*)\1$/, '$2')
+const SHELLS = 'bash|sh|zsh|dash|ksh|fish|pwsh|powershell'
+// A shell with only options (-s, -x ...), or fed a here-string or here-document: it runs what it is given.
+const SHELL_BARE = new RegExp(`^(?:${SHELLS})(?:\\.exe)?(?:\\s+-[\\w-]+)*(?:\\s*<<<?.*)?$`, 'i')
+// Programs whose subcommand decides whether they publish, push or deploy, or that run what they are given.
+const XARGS_RISKY = new Set(['git', 'gh', 'npm', 'pnpm', 'yarn', 'cargo', 'twine', 'gem', 'poetry', 'docker', 'terraform', 'tofu', 'pulumi', 'kubectl', 'helm', 'vercel', 'netlify', 'flyctl', 'fly', 'wrangler', 'firebase', 'heroku', 'railway', 'bash', 'sh', 'zsh', 'dash', 'ksh', 'fish', 'pwsh', 'powershell', 'python', 'python3', 'node', 'ruby', 'perl'])
+// An interpreter's -c / -e code that starts a process: `python -c "import os; os.system('git push')"`.
+const INTERPRETER_RE = /\b(python[\d.]*|node|nodejs|ruby|perl|php|deno|bun)(?:\.exe)?\s+(?:-[\w-]+\s+)*-(?:c|e|E|r|-eval|-command)\s+(['"])((?:(?!\2)[^\\]|\\.)*)\2/gi
+const SPAWNS = /\b(system|popen|exec\w*|spawn\w*|subprocess|child_process|shell_exec|passthru|Popen|Open3|Kernel)\b|`|%x\(/i
+// What a shell's -c or eval's argument is, when it starts by running something built at run time.
+const startsDynamic = (code: string) => /^\s*(\$\(|`|\$\{?\w)/.test(code)
+
 // A command's words with what runs it peeled off: VAR=x, the wrappers (and their options), a path to
 // the program (/usr/bin/git), `pnpm dlx`/`yarn dlx`/`npm exec`, and git's global options.
 function normalize(segment: string): string {
@@ -167,7 +184,16 @@ function normalize(segment: string): string {
   let i = 0
   for (;;) {
     while (i < words.length && /^[A-Za-z_]\w*=/.test(words[i]!)) i++
-    const w = (words[i] ?? '').replace(/^.*[\\/]/, '').replace(/\.exe$/i, '')
+    const w = unquoteWord(words[i] ?? '').replace(/^.*[\\/]/, '').replace(/\.exe$/i, '')
+    if (w === 'xargs') {
+      // xargs hands its stdin to the program as arguments: `echo push | xargs git` runs `git push`, and no word of
+      // the command line says so. A publishing or shell program with no subcommand of its own is refused.
+      let k = i + 1
+      while (k < words.length && /^-/.test(words[k]!)) k += WRAPPER_VALUE_OPTS.xargs!.has(words[k]!) ? 2 : 1
+      const prog = unquoteWord(words[k] ?? '').replace(/^.*[\\/]/, '').replace(/\.exe$/i, '')
+      const subcommand = words.slice(k + 1).some(x => !/^-/.test(x))
+      if (XARGS_RISKY.has(prog) && !subcommand) return `${DYNAMIC}giving ${prog} its subcommand or script through xargs`
+    }
     if (WRAPPERS.has(w)) {
       i++
       // timeout's duration, and the wrappers' own options (with their values).
@@ -187,7 +213,15 @@ function normalize(segment: string): string {
   }
   const rest = words.slice(i)
   if (!rest.length) return ''
-  rest[0] = rest[0]!.replace(/^.*[\\/]/, '').replace(/\.exe$/i, '')
+  rest[0] = unquoteWord(rest[0]!).replace(/^.*[\\/]/, '').replace(/\.exe$/i, '')
+  // A command named by a variable (g=git; $g push) is whatever the variable holds: not knowable here.
+  if (/^\$(\w+|\{\w+\})$/.test(rest[0]!)) return `${DYNAMIC}a command named by a variable (${rest[0]})`
+  // A shell given no script file reads its commands from stdin or a here-string: `echo 'git push' | sh`.
+  if (SHELL_BARE.test(rest.join(' '))) return `${DYNAMIC}text piped or fed into a shell (${rest[0]})`
+  if (rest[0] === 'git') {
+    const c = rest.findIndex((x, n) => n > 0 && x === '-c' && /^alias\./i.test(rest[n + 1] ?? ''))
+    if (c > 0) return `${DYNAMIC}defining a git alias on the command line (${rest[c + 1]})`
+  }
   const opts = VALUE_OPTS[rest[0]!]
   if (opts) {
     let k = 1
@@ -201,13 +235,23 @@ function normalize(segment: string): string {
 // ( ) hold, and the string a shell's -c or eval runs (read as commands in turn, two levels deep).
 function commandsIn(line: string, depth = 0): string[] {
   const inner: string[] = []
-  if (depth < 2) {
-    for (const m of line.matchAll(/\b(?:bash|sh|zsh|dash|ksh|fish|pwsh|powershell)(?:\.exe)?\s+(?:-\w+\s+)*-(?:c|Command)\s+(['"])((?:(?!\1)[^\\]|\\.)*)\1/gi)) inner.push(...commandsIn(m[2]!, depth + 1))
-    for (const m of line.matchAll(/\beval\s+(['"])((?:(?!\1)[^\\]|\\.)*)\1/g)) inner.push(...commandsIn(m[2]!, depth + 1))
-  }
   // Quoted text stays one word that can't start a command: its separators and spaces become _, so a commit
   // message saying "git push" is not a push, while rm -rf "/abs" still names /abs.
   const unquoted = line.replace(/'[^']*'|"(?:[^"\\]|\\.)*"/g, q => `"${q.slice(1, -1).replace(/[\s;&|()`<>]/g, '_')}"`)
+  if (depth < 2) {
+    const reading = (code: string) => {
+      if (startsDynamic(code)) inner.push(`${DYNAMIC}running a command built at run time (a shell string that starts with a variable or substitution)`)
+      inner.push(...commandsIn(code, depth + 1))
+    }
+    // A quoted string, with $'...' too: bash -c 'git push', bash -c $'git push'.
+    for (const m of line.matchAll(new RegExp(`\\b(?:${SHELLS})(?:\\.exe)?\\s+(?:-\\w+\\s+)*-(?:c|Command)\\s+\\$?(['"])((?:(?!\\1)[^\\\\]|\\\\.)*)\\1`, 'gi'))) reading(m[2]!)
+    // Not quoted: the shell takes the first word as the script, and a backslash keeps a space in it
+    // (bash -c git\ push). Whoever writes the rest as separate words means it as the command, so it is read as one.
+    for (const m of unquoted.matchAll(new RegExp(`\\b(?:${SHELLS})(?:\\.exe)?\\s+(?:-\\w+\\s+)*-(?:c|Command)\\s+([^'"\\s$][^;&|\\n]*)`, 'gi'))) reading(m[1]!.replace(/\\(.)/g, '$1'))
+    for (const m of line.matchAll(/\beval\s+(['"])((?:(?!\1)[^\\]|\\.)*)\1/g)) reading(m[2]!)
+    for (const m of unquoted.matchAll(/\beval\s+([^'"\s;&|\n][^;&|\n]*)/g)) reading(m[1]!)
+    for (const m of line.matchAll(INTERPRETER_RE)) if (SPAWNS.test(m[3]!)) inner.push(`${DYNAMIC}running a command through an interpreter (${m[1]} -c/-e code that starts a process)`)
+  }
   const parts = unquoted.split(/&&|\|\||;|\||\n|\$\(|`|\(|\)/)
   return [...inner, ...parts.map(normalize).filter(Boolean)]
 }
@@ -215,6 +259,7 @@ function commandsIn(line: string, depth = 0): string[] {
 // Why a run's agent may not run this command, or '' when it may.
 export function forbiddenCommand(command: string): string {
   for (const cmd of commandsIn(command)) {
+    if (cmd.startsWith(DYNAMIC)) return cmd.slice(DYNAMIC.length)
     const hit = FORBIDDEN.find(f => f.re.test(cmd) && (!f.test || f.test(cmd)))
     if (hit) return hit.what
   }

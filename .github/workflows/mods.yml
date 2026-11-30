@@ -43,3 +43,4 @@ jobs:
           node-version: 22
       - run: git --version && command -v ssh-keygen
       - run: node --experimental-strip-types --test plugins/factory/tests/history.real-git.mjs
+      - run: node --experimental-strip-types --test plugins/factory/tests/guard.real-shell.mjs
