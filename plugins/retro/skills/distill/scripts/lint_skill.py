@@ -1,18 +1,23 @@
 """Check a skill folder before it is installed: the parts every host needs, and nothing private in it.
 
-    python lint_skill.py PATH/TO/SKILL_DIR [--max-words 1800] [--json]
-    python lint_skill.py --recommendations FILE [--json]
+    python lint_skill.py PATH/TO/SKILL_DIR [--max-words 1800] [--allow-siblings] [--json]
+    python lint_skill.py --recommendations FILE [--hypotheses] [--json]
 
 Errors (exit 1): no SKILL.md; no frontmatter `name` or `description`; a name that is not lowercase-hyphenated or
-doesn't match the folder; a `scripts/...` or `references/...` path the text names that doesn't exist; an email,
-GUID, token, session link or a user's home path anywhere in the folder.
+doesn't match the folder; a `scripts/...` or `references/...` path the text names that doesn't exist; a relative
+path or Markdown link in SKILL.md (`./x`, `../x`, `[text](x.md)`) that doesn't exist, or that leaves the folder (a
+draft is installed alone, so a sibling plugin's path dangles); an email, GUID, token, session link or a user's home
+path anywhere in the folder. `--allow-siblings` is for the skills this plugin ships: a `../<skill>/...` path may
+leave the folder when it names a file of a sibling skill that exists.
 Warnings (exit 0): over --max-words; no numbered procedure; no section for what went wrong before (Gotchas,
 Pitfalls, Known failures); no stated output (Output, Report, Deliverable); no budget line.
 
 With --recommendations, the routing file distill writes (references/recommendations.md): each `## R<n>` block
 needs Destination (one of check, test, access, guidance, skill, model, no-change), Observed with its evidence,
 Measured, Existing, Change with a target (`-> file`, or `none` for no-change), Why and Verify. Private data is an
-error there too. A Measured line claiming an improvement with nothing to compare it with is a warning.
+error there too. A Measured line claiming an improvement with nothing to compare it with is a warning. With
+--hypotheses (the request supplied suspected causes), a missing `## Rejected or downgraded hypotheses` section, or an
+entry that is not `<hypothesis> | evidence against: <...> | status: rejected|downgraded`, is a warning.
 """
 from __future__ import annotations
 
@@ -27,6 +32,9 @@ import transcript as T  # noqa: E402
 
 NAME_RE = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
 REF_RE = re.compile(r"(?:<skill_root>/|(?<![\w/.-]))((?:scripts|references|assets)/[\w./-]+\.\w+)")
+# A relative path in prose or code (`../x/y.md`, `./a.md`, `<skill_root>/../x`) and a Markdown link target.
+REL_RE = re.compile(r"(?:(?<![\w/.~-])|(?<=<skill_root>/))(\.{1,2}/[^\s`'\"<>()\[\]{}|*?,;]+)")
+LINK_RE = re.compile(r"\[[^\]\n]*\]\(\s*<?([^)\s>]+)>?(?:\s+[\"'][^)]*)?\)")
 PRIVATE = [("private-key", re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----")), ("azure-devops-pat", T.ADO_PAT_RE),
            ("email", T.EMAIL_RE), ("guid", T.GUID_RE), ("token", T.TOKEN_RE), ("bearer", T.BEARER_RE), ("x-api-key", T.X_API_KEY_RE),
            ("session-link", T.SESSION_URL_RE), ("home-path", re.compile(r"(?i)\b(?:[A-Z]:\\Users\\|/Users/)(?!\[user\])[^\\/\s'\"`<]+"))]
@@ -45,7 +53,53 @@ def frontmatter(text: str) -> dict:
     return out
 
 
-def lint(folder: Path, max_words: int = 1800) -> tuple[list[str], list[str]]:
+def _local_target(raw: str) -> str | None:
+    """The file part of a link or path, or None when it is not a local file (URL, anchor, placeholder)."""
+    raw = raw.strip().strip("<>").split("#", 1)[0].split("?", 1)[0]
+    if not raw or re.match(r"(?i)^[a-z][a-z0-9+.-]*:", raw) or raw.startswith(("/", "\\", "~", "$")):
+        return None
+    if any(c in raw for c in "<>{}$*"):
+        return None
+    return raw.rstrip(".,;:")
+
+
+def _relative_refs(text: str):
+    """(line, target) for every relative path or Markdown link in SKILL.md, outside the frontmatter."""
+    body_start = 0
+    m = re.match(r"^---\s*\n.*?\n---\s*\n", text, re.S)
+    if m:
+        body_start = text[:m.end()].count("\n")
+    seen = set()
+    for i, ln in enumerate(text.splitlines(), 1):
+        if i <= body_start:
+            continue
+        # A Markdown link is any file; a bare path counts when it names a file (`../x/y.md`), so `cd ../repo` is left alone.
+        found = [m.group(1) for m in LINK_RE.finditer(ln)]
+        found += [m.group(1) for m in REL_RE.finditer(ln) if re.search(r"\.\w+$", m.group(1).rstrip(".,;:"))]
+        found += [p for p in REF_RE.findall(ln) if ".." in p.split("/")]  # references/../../x climbs out after a prefix
+        for raw in found:
+            target = _local_target(raw)
+            if target and (i, target) not in seen:
+                seen.add((i, target))
+                yield i, target
+
+
+def _check_relative(folder: Path, text: str, allow_siblings: bool) -> list[str]:
+    errors = []
+    for line, target in _relative_refs(text):
+        resolved = (folder / target).resolve()
+        inside = resolved == folder or folder in resolved.parents
+        if not inside:
+            sibling = allow_siblings and folder.parent in resolved.parents and resolved.exists()
+            if not sibling:
+                errors.append(f"SKILL.md:{line}: {target} leaves the skill folder (a draft is installed alone, so this "
+                              f"path will not exist there; inline the content or copy the file into the draft's references/)")
+        elif not resolved.exists():
+            errors.append(f"SKILL.md:{line}: {target} is not in the folder")
+    return errors
+
+
+def lint(folder: Path, max_words: int = 1800, allow_siblings: bool = False) -> tuple[list[str], list[str]]:
     folder = folder.resolve()  # `.` has no name of its own
     errors, warnings = [], []
     skill = folder / "SKILL.md"
@@ -66,8 +120,11 @@ def lint(folder: Path, max_words: int = 1800) -> tuple[list[str], list[str]]:
     if fm.get("description") and len(fm["description"]) > 1024:
         errors.append("SKILL.md: description over 1024 characters")
     for ref in sorted(set(REF_RE.findall(text))):
+        if ".." in ref.split("/"):
+            continue  # reported by _check_relative: it leaves the folder or is missing
         if not (folder / ref).exists():
             errors.append(f"SKILL.md names {ref}, which is not in the folder")
+    errors.extend(_check_relative(folder, text, allow_siblings))
     for f in sorted(p for p in folder.rglob("*") if p.is_file() and p.suffix.lower() in (".md", ".py", ".json", ".txt", ".yaml", ".yml", ".sh", ".ps1")):
         body = f.read_text(encoding="utf-8", errors="replace")
         for i, ln in enumerate(body.splitlines(), 1):
@@ -103,7 +160,32 @@ def _payload(text: str) -> str:
     return re.sub(r"[\s()\[\]`*_<>.,;:]+", "", text)
 
 
-def lint_recommendations(path: Path) -> tuple[list[str], list[str]]:
+HYP_HEAD_RE = re.compile(r"(?mi)^##\s+rejected or downgraded hypotheses\s*$")
+HYP_ENTRY_RE = re.compile(r"(?i)^\s*[-*]\s+(.+?)\s*\|\s*evidence against\s*:\s*(.+?)\s*\|\s*status\s*:\s*(rejected|downgraded)\s*$")
+
+
+def lint_hypotheses(text: str, required: bool) -> list[str]:
+    """Warnings for the section that records the requester's hypotheses the evidence rejected or lowered."""
+    m = HYP_HEAD_RE.search(text)
+    if not m:
+        return ["no `## Rejected or downgraded hypotheses` section although the request supplied hypotheses "
+                "(write `none` under it when the evidence rejected nothing)"] if required else []
+    body = re.split(r"(?m)^##\s", text[m.end():], maxsplit=1)[0]
+    lines = [ln for ln in body.splitlines() if ln.strip()]
+    if lines and all(re.fullmatch(r"\W*none\W*", ln, re.I) for ln in lines):
+        return []
+    out = []
+    for ln in lines:
+        if not ln.lstrip().startswith(("-", "*")):
+            continue
+        if not HYP_ENTRY_RE.match(ln) or not _payload(HYP_ENTRY_RE.match(ln).group(2)):
+            out.append(f"hypotheses: malformed entry {ln.strip()[:80]!r} (`<hypothesis> | evidence against: <...> | status: rejected|downgraded`)")
+    if not any(ln.lstrip().startswith(("-", "*")) for ln in lines):
+        out.append("hypotheses: the section has no entry (write `none` when the evidence rejected nothing)")
+    return out
+
+
+def lint_recommendations(path: Path, hypotheses: bool = False) -> tuple[list[str], list[str]]:
     """The routing file: every block has its fields, a known destination, evidence and a target."""
     if not path.is_file():
         return [f"{path}: no such file"], []
@@ -143,6 +225,7 @@ def lint_recommendations(path: Path) -> tuple[list[str], list[str]]:
         measured = fields.get("Measured", "")
         if BETTER_RE.search(measured) and not COMPARED_RE.search(measured):
             warnings.append(f"{rid}: Measured claims a change with nothing to compare it with")
+    warnings += lint_hypotheses(text, hypotheses)
     return errors, warnings
 
 
@@ -153,12 +236,14 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("folder", nargs="?")
     ap.add_argument("--recommendations", metavar="FILE", help="lint distill's routing file instead of a skill folder")
+    ap.add_argument("--hypotheses", action="store_true", help="with --recommendations: the request supplied suspected causes, so the rejected-or-downgraded section is expected")
     ap.add_argument("--max-words", type=int, default=1800)
+    ap.add_argument("--allow-siblings", action="store_true", help="for the skills this plugin ships: a ../<skill>/ path may leave the folder when that sibling file exists")
     ap.add_argument("--json", action="store_true")
     a = ap.parse_args(argv)
     if not a.folder and not a.recommendations:
         ap.error("a skill folder or --recommendations FILE")
-    errors, warnings = lint_recommendations(Path(a.recommendations)) if a.recommendations else lint(Path(a.folder), a.max_words)
+    errors, warnings = lint_recommendations(Path(a.recommendations), a.hypotheses) if a.recommendations else lint(Path(a.folder), a.max_words, a.allow_siblings)
     if a.json:
         print(json.dumps({"errors": errors, "warnings": warnings}, indent=2))
     else:

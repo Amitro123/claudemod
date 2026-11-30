@@ -114,16 +114,29 @@ def digest(sess: T.Session, steps: int = 80) -> dict:
     agents = [{"type": a.subagent_type, "description": a.description, "work_calls": len(a.work_calls),
                "reported_tool_uses": a.reported_tool_uses, "status": a.status} for a in sess.agents]
     by_tool = Counter(c.tool for c in calls)
+    task = sess.prompts[0] if sess.prompts else ""
+    final = sess.texts[-1] if sess.texts else ""
+    cut = [name for name, hit in (("steps", len(collapsed) > steps), ("task", len(task) > 3000), ("final answer", len(final) > 4000),
+                                  ("later prompts", any(len(p) > 400 for p in sess.prompts[1:]))) if hit]
+    text_run = sess.format == "text"
     return {
+        "provenance": T.provenance(),
+        "coverage": {"steps_shown": min(steps, len(collapsed)), "steps_total": len(collapsed),
+                     "agent_transcripts_found": sum(1 for a in sess.agents if a.calls), "agents_launched": len(sess.agents),
+                     "skipped_lines": sess.skipped_lines, "truncated": cut},
+        # exact: counted from the transcript; approx: read from wording or from a transcript without paired results
+        "labels": {"calls": "approx" if text_run else "exact", "failed": "approx" if text_run else "exact",
+                   "prompts": "approx" if text_run else "exact", "tried_3_plus": "approx", "same_call_repeats": "exact",
+                   "blocked": "approx", "minutes": "exact"},
         "transcript": sess.path, "format": sess.format, "notes": sess.notes,
         "stats": {"calls": len(calls), "errors": len(errors), "prompts": len(sess.prompts),
                   "seconds": T.seconds_between(sess.start, sess.end), "by_tool": dict(by_tool.most_common())},
-        "task": sess.prompts[0] if sess.prompts else "",
+        "task": task,
         "followups": sess.prompts[1:],
         "steps": collapsed[:steps], "steps_omitted": max(0, len(collapsed) - steps),
         "failures": failures, "repeats": repeats, "exact_repeats": loops, "blocked": blocked,
         "skills": skills, "agents": agents,
-        "final": sess.texts[-1] if sess.texts else "",
+        "final": final,
     }
 
 
@@ -131,10 +144,18 @@ def mark(ok) -> str:
     return {True: "ok", False: "FAILED", None: "?"}[ok]
 
 
+def coverage_line(c: dict) -> str:
+    cut = ", ".join(c["truncated"])
+    return (f"coverage: steps {c['steps_shown']} of {c['steps_total']}; sub-agent transcripts {c['agent_transcripts_found']} of "
+            f"{c['agents_launched']}; skipped lines: {c['skipped_lines']}; truncated: " + (f"yes ({cut})" if cut else "no"))
+
+
 def render(d: dict) -> str:
     s = d["stats"]
-    out = [f"# Trace digest: {Path(d['transcript']).name}", "",
-           f"format {d['format']}; {s['calls']} calls, {s['errors']} failed; {s['prompts']} user prompts"
+    lb = d["labels"]
+    out = [f"# Trace digest: {Path(d['transcript']).name}", "", d["provenance"], coverage_line(d["coverage"]), "",
+           f"format {d['format']}; {s['calls']} calls ({lb['calls']}), {s['errors']} failed ({lb['failed']}); "
+           f"{s['prompts']} user prompts ({lb['prompts']})"
            + (f"; {s['seconds'] / 60:.0f} min" if s.get("seconds") else "")
            + "; by tool: " + ", ".join(f"{k} {v}" for k, v in s["by_tool"].items())]
     out += [f"note: {n}" for n in d["notes"]]
@@ -152,11 +173,11 @@ def render(d: dict) -> str:
     out += ["", "## Failures and what came next", ""]
     out += [f"- step {f['step']} [{f['tool']}] {f['call']}\n  error: {f['error'] or '(no text)'}\n  next: {f['next'] or '(end)'}"
             + (f" ({mark(f['next_ok'])})" if f["next"] else "") for f in d["failures"]] or ["(none)"]
-    out += ["", "## Tried 3+ times (same tool and first words)", ""]
+    out += ["", "## Tried 3+ times (same tool and first words; approx)", ""]
     out += [f"- {r['what']}: {r['times']}" for r in d["repeats"]] or ["(none)"]
     if d["exact_repeats"]:
-        out += ["", "## The exact same call more than once", ""] + [f"- {r['call']}: {r['times']}" for r in d["exact_repeats"]]
-    out += ["", "## Blocked or denied", ""]
+        out += ["", "## The exact same call more than once (exact)", ""] + [f"- {r['call']}: {r['times']}" for r in d["exact_repeats"]]
+    out += ["", "## Blocked or denied (approx: read from refusal wording)", ""]
     out += [f"- step {b['step']}: {b['call']} -> {b['said']}" for b in d["blocked"]] or ["(none)"]
     out += ["", "## Skills and sub-agents", "", "skills: " + (", ".join(d["skills"]) or "none")]
     out += [f"- {a['type']}: {a['description']} ({a['work_calls']} calls"

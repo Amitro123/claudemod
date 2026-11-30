@@ -63,7 +63,8 @@ the answer, the failures and what fixed each, the decisions the run argued over,
    - **Gotchas**: one line each, *symptom → cause → do this instead*;
    - **Output**: the exact shape of the answer, from the run's final answer;
    - **Budget**: the kept path's call count times 1.5, rounded; per sub-agent, the audit's suggested budget,
-     and briefs in the shape of `../agent-audit/references/brief-contract.md`.
+     and, when the draft writes briefs, a copy of `<skill_root>/../agent-audit/references/brief-contract.md` placed in the
+     draft's `references/` and cited from there (a draft is installed alone, so a `../` path would dangle).
    Lessons routed elsewhere stay out of the skill. Long command recipes go to `references/`. A script the run wrote by hand and will need again goes to
    `scripts/`, only if the user agrees.
 6. **Lint.** Always `python <skill_root>/scripts/lint_skill.py --recommendations <scratch>/distill/recommendations.md`;
@@ -91,8 +92,14 @@ the diff, apply on yes, lint again. The log is how you know whether the skill is
   run-log's rows), never from the change itself.
 - **Look before adding.** A check the project already has but doesn't run is the finding, not a new check.
 
+- **Read the digest's header first.** It names the retro version, how much of the run it covers (steps shown, sub-agent
+  transcripts found, skipped lines, what was cut) and marks each count `exact` or `approx`. Say so when a conclusion rests
+  on a partial digest, and keep the label in the recommendation's Measured line.
 - **Text transcripts don't pair results with calls.** An "after:" line is the run's own prose about the
   result: the agent's claim, so check it against the final answer before building a rule on it.
+- **A requester's hypothesis anchors the analysis.** When the request names a suspected cause, run steps 2-4 blind:
+  read the digest and write the findings without it, then compare. Record each hypothesis the evidence rejects or
+  lowers under `## Rejected or downgraded hypotheses` in the recommendations (`--hypotheses` lints it).
 - **One run is one sample.** Make a rule of a failure only when its cause is general (shell quoting, dates
   and time zones, auth, a tool missing); an accident of that day is not a rule.
 - **Don't keep a step because it worked.** A step that printed a secret or changed something in a

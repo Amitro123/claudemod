@@ -83,7 +83,7 @@ def test_distill_routes_before_it_drafts_and_names_the_template():
     for d in L.DESTINATIONS:
         assert f"**{d}**" in text
     assert (root / "references" / "recommendations.md").is_file()
-    assert L.lint(root) == ([], [])
+    assert L.lint(root, allow_siblings=True) == ([], [])
 
 
 def test_an_empty_evidence_or_target_is_no_evidence_or_target(tmp_path):

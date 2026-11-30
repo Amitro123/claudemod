@@ -287,7 +287,7 @@ def test_lint_allows_example_addresses(tmp_path):
 
 def test_the_shipped_skills_pass_their_own_lint():
     for name in ("distill", "agent-audit"):
-        errors, warnings = L.lint(ROOT / "skills" / name)
+        errors, warnings = L.lint(ROOT / "skills" / name, allow_siblings=True)  # a shipped skill may name a sibling skill
         assert errors == [], errors
         assert warnings == [], warnings
 

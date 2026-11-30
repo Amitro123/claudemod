@@ -413,8 +413,22 @@ def owners(r: dict) -> str:
     return ", ".join(parts) or "none"
 
 
-def render(rows: list[dict], bud: list[dict], session: str | None, notes: list[str], roll: dict) -> str:
-    out = [f"# Sub-agent audit" + (f": {Path(session).name}" if session else ""), ""]
+LABELS = {"calls": "exact", "failed": "exact", "failure_rate": "exact", "minutes": "exact", "owners": "approx",
+          "suggested_budget": "approx"}
+
+
+def coverage_line(c: dict) -> str:
+    return (f"coverage: sessions {c['sessions']}; sub-agent transcripts {c['agent_transcripts_found']} of {c['agents_launched']}; "
+            f"skipped lines: {c['skipped_lines']}; text cut at 2500 characters per brief and report, 60 steps and 10 failed calls per agent")
+
+
+def render(rows: list[dict], bud: list[dict], session: str | None, notes: list[str], roll: dict, coverage: dict | None = None) -> str:
+    out = [f"# Sub-agent audit" + (f": {Path(session).name}" if session else ""), "", T.provenance()]
+    if coverage:
+        out.append(coverage_line(coverage))
+    out.append("counts: calls, failed and failure rate are exact (counted from each agent's transcript; a report-only agent has "
+               "none); problem owners and suggested budgets are approx (rules and observed maximums)")
+    out.append("")
     out += [f"note: {n}" for n in notes]
     if not rows:
         return "\n".join(out + ["No sub-agent runs found."]) + "\n"
@@ -482,10 +496,15 @@ def main(argv=None) -> int:
             print("No session transcript found. Pass its path, or --reports DIR with end-of-run report files.", file=sys.stderr)
             return 2
     rows, notes = [], []
+    coverage = {"sessions": 0, "agent_transcripts_found": 0, "agents_launched": 0, "skipped_lines": 0}
     all_board_facts = load_board(a.board)
     for s in sessions:
         sess = T.load(s)
         notes += sess.notes
+        coverage["sessions"] += 1
+        coverage["agents_launched"] += len(sess.agents)
+        coverage["agent_transcripts_found"] += sum(1 for x in sess.agents if x.calls)
+        coverage["skipped_lines"] += sess.skipped_lines
         board_facts = all_board_facts
         if all_board_facts and len(sessions) > 1:
             first = min(f.get("ts", "") for f in all_board_facts)
@@ -532,10 +551,10 @@ def main(argv=None) -> int:
     bud = budgets(rows)
     roll = {"by_skill": rollup(rows, "skill"), "by_model": rollup(rows, "model")}
     if a.json:  # masked value by value, so the JSON stays JSON
-        data = {"sessions": sessions, "notes": notes, "agents": rows, "budgets": bud, **roll}
+        data = {"provenance": T.provenance(), "coverage": coverage, "labels": LABELS, "sessions": sessions, "notes": notes, "agents": rows, "budgets": bud, **roll}
         text = json.dumps(data if a.no_mask else T.mask_data(data), ensure_ascii=False, indent=2)
     else:
-        text = render(rows, bud, sessions[0] if len(sessions) == 1 else None, notes, roll)
+        text = render(rows, bud, sessions[0] if len(sessions) == 1 else None, notes, roll, coverage)
         text = text if a.no_mask else T.mask(text)
     if a.out:
         Path(a.out).parent.mkdir(parents=True, exist_ok=True)
