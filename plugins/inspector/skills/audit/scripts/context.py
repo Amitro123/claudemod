@@ -6,7 +6,7 @@ Prints JSON: the time window (UTC), the repository, its remotes (credentials str
 DevOps or other, with owner and repo), the default branch, the commits on it since --since (filtered by
 committer date, which is what `git log --since` uses), the remote's branches (live from `git ls-remote` unless
 --no-network), each local branch (upstream, ahead/behind, on the remote or not, commits in the window), each
-worktree (branch, uncommitted and untracked counts), each local branch's commits that no remote ref holds, ignored folders that hold files, the CLIs on PATH (git, gh,
+worktree (branch, uncommitted and untracked counts; null when git status failed), each local branch's commits that no remote ref holds, ignored folders that hold files, the CLIs on PATH (git, gh,
 az, gitleaks, rg), Azure DevOps organizations named in pipeline files. With --auth also whether `gh` and `az`
 are signed in (their exit codes only; nothing they print is kept).
 
@@ -22,27 +22,53 @@ import subprocess
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import unquote, urlsplit, urlunsplit
+
+
+# Output a script parses is never coloured, whatever the user's `color.*` says: `-c` outranks every config file
+# and GIT_CONFIG_*. The command-specific keys are listed because each overrides `color.ui`.
+PLAIN_GIT = ["-c", "color.ui=false", "-c", "color.diff=false", "-c", "color.grep=false", "-c", "color.branch=false",
+             "-c", "color.status=false", "-c", "color.showBranch=false", "-c", "color.interactive=false"]
 
 
 def git(repo: Path, *args: str, timeout: int = 60) -> tuple[int, str]:
     try:
-        p = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, encoding="utf-8",
+        p = subprocess.run(["git", *PLAIN_GIT, "-C", str(repo), *args], capture_output=True, text=True, encoding="utf-8",
                            errors="replace", timeout=timeout)
         return p.returncode, p.stdout
     except (subprocess.TimeoutExpired, OSError) as e:
         return 1, f"{type(e).__name__}"
 
 
+# A query or fragment key that names a credential, anywhere in the key (`access_token`, `X-Amz-Signature`, `api_key`).
+# Broad on purpose: a harmless key that matches (`author`) loses its value from a report, a leaked token does not come back.
+SENSITIVE_KEY = re.compile(r"(?i)token|secret|passw|pwd|passphrase|auth|sig|credential|key|jwt|session|bearer")
+
+
+def redact_pairs(text: str) -> str:
+    """`a=1&token=X;sig=Y` -> the values of credential-named keys become REDACTED; the other pairs stay as written."""
+    parts = re.split(r"([&;])", text)
+    for i in range(0, len(parts), 2):
+        k, eq, v = parts[i].partition("=")
+        if eq and v and SENSITIVE_KEY.search(unquote(k)):
+            parts[i] = f"{k}=REDACTED"
+    return "".join(parts)
+
+
 def strip_credentials(url: str) -> str:
+    """The URL without user:password@, and without the value of any credential-named query or fragment key
+    (a token in `?token=`, a signed URL's `sig=`). scp-like remotes (`git@host:o/r.git`) carry neither."""
     if "://" in url:
         parts = urlsplit(url)
-        if parts.username or parts.password:
-            host = parts.hostname or ""
-            if parts.port:
-                host += f":{parts.port}"
-            return urlunsplit((parts.scheme, host, parts.path, parts.query, parts.fragment))
-        return url
+        query, fragment = redact_pairs(parts.query), redact_pairs(parts.fragment)
+        if not (parts.username or parts.password) and (query, fragment) == (parts.query, parts.fragment):
+            return url
+        host = parts.hostname or ""
+        if ":" in host:                      # an IPv6 literal loses its brackets in .hostname
+            host = f"[{host}]"
+        if parts.port:
+            host += f":{parts.port}"
+        return urlunsplit((parts.scheme, host, parts.path, query, fragment))
     return re.sub(r"^[^@/]+:[^@/]+@", "", url)
 
 
@@ -117,6 +143,18 @@ def unpublished(repo: Path, ref: str, remote: str | None, since: str | None = No
     return int(out.strip()) if rc == 0 and out.strip().isdigit() else None
 
 
+def status_counts(path: Path) -> dict:
+    """`git status` as counts, or as unknown. A status git could not give (an unreadable folder, a damaged index, a
+    timeout) is `status_ok: false` with null counts and the reason: zero would read as a clean worktree."""
+    rc, st = git(path, "status", "--porcelain")
+    if rc != 0:
+        named = st.strip() if re.fullmatch(r"[A-Z]\w*(?:Error|Expired)", st.strip()) else f"git status exited {rc}"
+        return {"uncommitted": None, "untracked": None, "status_ok": False, "status_error": named}
+    lines = st.splitlines()
+    return {"uncommitted": sum(1 for x in lines if not x.startswith("??")),
+            "untracked": sum(1 for x in lines if x.startswith("??")), "status_ok": True}
+
+
 def worktrees(repo: Path) -> list[dict]:
     rc, out = git(repo, "worktree", "list", "--porcelain")
     items, cur = [], {}
@@ -136,10 +174,7 @@ def worktrees(repo: Path) -> list[dict]:
         elif k in ("detached", "bare", "locked", "prunable"):
             cur[k] = True
     for w in items:
-        rc, st = git(Path(w["path"]), "status", "--porcelain")
-        lines = st.splitlines() if rc == 0 else []
-        w["uncommitted"] = sum(1 for x in lines if not x.startswith("??"))
-        w["untracked"] = sum(1 for x in lines if x.startswith("??"))
+        w.update(status_counts(Path(w["path"])))
     return items
 
 
@@ -226,11 +261,9 @@ def collect(repo: Path, since: str | None, hours: int, base: str | None, network
         branches.append(b)
     window = {"now": now.isoformat(), "deploy_window_start": (now - timedelta(hours=hours)).isoformat(), "hours": hours, "since": since}
     rc, head = git(repo, "rev-parse", "--abbrev-ref", "HEAD")
-    rc2, st = git(repo, "status", "--porcelain")
     return {
         "window": window,
-        "repo": {"root": str(repo), "branch": head.strip(), "uncommitted": sum(1 for x in st.splitlines() if not x.startswith("??")),
-                 "untracked": sum(1 for x in st.splitlines() if x.startswith("??"))},
+        "repo": {"root": str(repo), "branch": head.strip(), **status_counts(repo)},
         "remotes": list(remotes.values()), "primary_remote": primary, "default_branch": base,
         "base_commits": commits(repo, base_ref, since, first_parent=True) if since else None,
         "base_ref": base_ref,
@@ -247,6 +280,8 @@ def collect(repo: Path, since: str | None, hours: int, base: str | None, network
             "of the last fetch (git fetch first for the live answer). A name missing from the remote says nothing about "
             "review: a merged PR's branch is often deleted. review is unknown until the PR system is asked.",
             "Worktrees share refs with the main checkout; run git -C <worktree> for its status, not for its log.",
+            "uncommitted and untracked are null, with status_ok false and a status_error, when `git status` failed for "
+            "that folder: that is unknown, not clean. Run git -C <path> status yourself before saying it is clean.",
         ],
     }
 

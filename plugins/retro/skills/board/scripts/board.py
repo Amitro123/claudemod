@@ -18,6 +18,8 @@ refused, naming the existing key; `--new-key` adds it anyway. With a different v
 and `az.version` are two things) and `show` lists the pair to check. Values that look like a token, a bearer value or a private key are
 refused: the board holds where a secret is, never the secret.
 
+A line that is not a JSON object is reported on stderr with its number (damaged), and `get`, `show` and `keys` then exit 3.
+
 Every `get` is logged with who asked, so an audit can tell a fact that was read from one rediscovered.
 Several agents may write at once: each record is one locked append.
 """
@@ -103,19 +105,29 @@ class Locked:
             self.f.close()
 
 
-def records(f) -> list[dict]:
+def scan_records(f) -> tuple[list[dict], list[tuple[int, str]]]:
+    """(the records, the damaged lines as (line number, why)). A line that is not a JSON object is not a record, and
+    is reported: skipping it silently would make a board with a lost fact or disagreement look merely short."""
     f.seek(0)
-    out = []
-    for ln in f:
+    out, damaged = [], []
+    for n, ln in enumerate(f, 1):
         ln = ln.strip()
-        if ln:
-            try:
-                r = json.loads(ln)
-            except json.JSONDecodeError:
-                continue
-            if isinstance(r, dict):
-                out.append(r)
-    return out
+        if not ln:
+            continue
+        try:
+            r = json.loads(ln)
+        except json.JSONDecodeError:
+            damaged.append((n, "not valid JSON"))
+            continue
+        if isinstance(r, dict):
+            out.append(r)
+        else:
+            damaged.append((n, f"a JSON {type(r).__name__}, not an object"))
+    return out, damaged
+
+
+def records(f) -> list[dict]:
+    return scan_records(f)[0]
 
 
 def load(path: Path) -> list[dict]:
@@ -123,6 +135,19 @@ def load(path: Path) -> list[dict]:
         return []
     with Locked(path) as f:
         return records(f)
+
+
+def damaged_lines(path: Path) -> list[tuple[int, str]]:
+    if not path.exists():
+        return []
+    with Locked(path) as f:
+        return scan_records(f)[1]
+
+
+def damage_warning(path: Path, damaged: list[tuple[int, str]]) -> str:
+    where = ", ".join(f"line {n}" for n, _ in damaged[:10]) + (f" and {len(damaged) - 10} more" if len(damaged) > 10 else "")
+    return (f"warning: {path} has {len(damaged)} damaged line(s) ({where}): facts, confirms or disagreements may be "
+            f"missing, so do not treat this board as complete. Nothing is repaired here; look at those lines.")
 
 
 def current(recs: list[dict]) -> dict[str, dict]:
@@ -190,8 +215,18 @@ def conflicts(recs: list[dict]) -> dict[str, dict]:
     return out
 
 
+def _ends_with_newline(f) -> bool:
+    """Read through the locked handle itself: a second handle on a file whose first byte is locked fails on Windows."""
+    f.seek(0)
+    text = f.read()
+    f.seek(0, os.SEEK_END)
+    return not text or text.endswith("\n")
+
+
 def append(f, rec: dict) -> None:
     f.seek(0, os.SEEK_END)
+    if not _ends_with_newline(f):
+        f.write("\n")      # a writer that died mid-line: start this record on a line of its own, not glued to the stump
     f.write(json.dumps(rec, ensure_ascii=False) + "\n")
     f.flush()
     os.fsync(f.fileno())
@@ -391,6 +426,16 @@ def main(argv=None) -> int:
     sub.add_parser("keys", help="the current keys, one per line with its value: paste them into a brief")
     a = ap.parse_args(argv)
     path = board_path(a.board)
+    rc = _run(a, path)
+    bad = damaged_lines(path)
+    if bad:
+        print(damage_warning(path, bad), file=sys.stderr)
+        if rc == 0 and a.cmd in ("get", "show", "keys"):
+            return 3          # the output above is what could be read; the exit code says it may be incomplete
+    return rc
+
+
+def _run(a, path: Path) -> int:
     if a.cmd == "add":
         try:
             what, rec = add(path, a.key, a.value, a.by, a.evidence, a.level, a.new_key, a.resolve)

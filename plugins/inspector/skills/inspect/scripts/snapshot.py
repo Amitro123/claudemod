@@ -26,8 +26,14 @@ def plugin_identity(root: Path = PLUGIN_ROOT) -> dict:
             'path': str(root.resolve())}
 
 
+# Output a script parses is never coloured, whatever the user's `color.*` says: `-c` outranks every config file
+# and GIT_CONFIG_*. The command-specific keys are listed because each overrides `color.ui`.
+PLAIN_GIT = ["-c", "color.ui=false", "-c", "color.diff=false", "-c", "color.grep=false", "-c", "color.branch=false",
+             "-c", "color.status=false", "-c", "color.showBranch=false", "-c", "color.interactive=false"]
+
+
 def git(repo: str, *args: str) -> str:
-    proc = subprocess.run(['git', '-C', repo, *args], capture_output=True, text=True, encoding="utf-8")
+    proc = subprocess.run(['git', *PLAIN_GIT, '-C', repo, *args], capture_output=True, text=True, encoding="utf-8")
     if proc.returncode:
         raise ValueError(f'Cannot validate saved evidence repository: {proc.stderr.strip()}')
     return proc.stdout.strip()
