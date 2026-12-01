@@ -120,3 +120,4 @@ those the guard is a test that covers the whole family (the route guard's corpus
 | 2026-11-25 | inspector plan.py: a claim waits out a lock being removed on Windows | none (4 of 4 answered; typesafe/jev-1.13, $0.0001; run on 7cd7fe3) | — |
 | 2026-11-25 | `.claude/skills/review-pr`: the factory review loop, and `update_branch.py` | none (4 of 4 answered; typesafe/jev-1.13, $0.0001; run on 93aa338) | — |
 | 2026-11-30 | inspector review F1-F8: fail-closed audit scripts, colour-safe git, atomic plan (read in two parts: the diff was cut at 40k) | none (4 of 4 answered, twice; typesafe/jev-1.13, $0.0008; run on 23e0d36) | — |
+| 2026-12-01 | inspector: #221 re-landed on main (G4 G8 G9 G10), --check-leads, --path scoping and an out-of-scope read rule (#224) | none (4 of 4 answered, twice; typesafe/jev-1.13, $0.0009; part 1, the re-landed #221, was cut at 40k characters and read in part; run on 5bf2d94) | — |
