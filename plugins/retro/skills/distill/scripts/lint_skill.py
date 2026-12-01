@@ -37,7 +37,14 @@ REL_RE = re.compile(r"(?:(?<![\w/.~-])|(?<=<skill_root>/))(\.{1,2}/[^\s`'\"<>()\
 LINK_RE = re.compile(r"\[[^\]\n]*\]\(\s*<?([^)\s>]+)>?(?:\s+[\"'][^)]*)?\)")
 PRIVATE = [("private-key", re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----")), ("azure-devops-pat", T.ADO_PAT_RE),
            ("email", T.EMAIL_RE), ("guid", T.GUID_RE), ("token", T.TOKEN_RE), ("bearer", T.BEARER_RE), ("x-api-key", T.X_API_KEY_RE),
-           ("session-link", T.SESSION_URL_RE), ("home-path", re.compile(r"(?i)\b(?:[A-Z]:\\Users\\|/Users/)(?!\[user\])[^\\/\s'\"`<]+"))]
+           ("session-link", T.SESSION_URL_RE), ("home-path", T.HOME_RE)]  # mask()'s own rule: its name excludes `[`, so a masked [user] passes
+
+
+def _home_name(m: re.Match) -> bool:
+    """A home-path match names a user: its name starts with a letter or a digit, not a regex fragment or a <placeholder>."""
+    return m.group(2)[:1].isalnum()
+
+
 ALLOWED_EMAIL_DOMAINS = ("example.com", "example.org", "example.net", "users.noreply.github.com", "anthropic.com")
 
 
@@ -132,6 +139,8 @@ def lint(folder: Path, max_words: int = 1800, allow_siblings: bool = False) -> t
                 for m in rx.finditer(ln):
                     if kind == "email" and m.group(1).lower().endswith(ALLOWED_EMAIL_DOMAINS):
                         continue
+                    if kind == "home-path" and not _home_name(m):
+                        continue
                     errors.append(f"{f.relative_to(folder)}:{i}: {kind} (private data does not belong in a skill; use a placeholder)")
     body = re.sub(r"^---.*?\n---\s*\n", "", text, flags=re.S)
     words = len(body.split())
@@ -191,7 +200,8 @@ def lint_recommendations(path: Path, hypotheses: bool = False) -> tuple[list[str
         return [f"{path}: no such file"], []
     text = path.read_text(encoding="utf-8", errors="replace")
     errors: list[str] = [f"{path.name}: {kind} in the text" for kind, rx in PRIVATE if any(
-        not (kind == "email" and m.group(0).lower().endswith(ALLOWED_EMAIL_DOMAINS)) for m in rx.finditer(text))]
+        not (kind == "email" and m.group(0).lower().endswith(ALLOWED_EMAIL_DOMAINS)) and not (kind == "home-path" and not _home_name(m))
+        for m in rx.finditer(text))]
     warnings: list[str] = []
     blocks = re.split(r"(?m)^##\s+", text)[1:]
     recs = [b for b in blocks if re.match(r"R\d+\b", b)]

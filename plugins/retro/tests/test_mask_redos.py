@@ -94,6 +94,8 @@ OTHER_RULES = [
     ("curl-u-open-quote", '-u "', "a", "", "CURL_USER_RE: a quoted credential never closed"),
     ("privkey-open", "-----BEGIN PRIVATE KEY-----", "a", "", "PRIVATE_KEY_RE: a block never closed"),
     ("home-long", "C:\\Users\\", "a", "", "HOME_RE: a long user-name segment"),
+    ("home-space-words", "C:/Users/", "a ", "", "HOME_RE: a name of space-separated words with no separator after it (L27)"),
+    ("home-space-words-many", "", "/home/ab ", "", "HOME_RE: a home path with spaced words at every start (L27)"),
     ("many-flags", "", "-u ", "", "CURL_USER_RE: a flag at every third character"),
     ("many-argv-openers", "", '"-u", "a', "", "ARGV_USER_RE: an opener at every start"),
     ("many-argv-colon-bs", "", '"-u", "a:\\', "", "ARGV_USER_RE: opener, colon and a backslash, repeated"),
