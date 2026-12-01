@@ -188,6 +188,11 @@ RUN_RE = re.compile(r"^(\s*)(?:-\s+)?run:\s*(.*?)\s*$")
 MATRIX_RE = re.compile(r"^\s*([\w-]+):\s*\[([^\]\n]*)\]\s*$", re.M)
 EXPR_RE = re.compile(r"\$\{\{\s*matrix\.([\w-]+)\s*\}\}")
 MAX_TEST_COMMANDS = 8
+# A workflow is text from the repository, and these commands go into a prompt that asks an agent to run them. Only a
+# plain command is handed on: nothing chained, piped, substituted, redirected or escaped, nothing with a control
+# character, nothing over MAX_COMMAND characters (the pre-merge check's untrusted-input flag on this change).
+SHELL_SYNTAX = re.compile(r"[;&|`$<>()\\\x00-\x1f\x7f]")
+MAX_COMMAND = 200
 
 
 def _run_lines(text: str) -> list[str]:
@@ -243,16 +248,19 @@ def ci_test_commands(repo: str, paths: list[str]) -> list[str]:
                 expanded = [EXPR_RE.sub(lambda m, v=v: v if m.group(1) == key else m.group(0), c)
                             for c in expanded for v in matrix.get(key, [])]
             for c in expanded:
-                if "${{" not in c and c not in cmds and (not paths or _touches(c, paths)):
-                    cmds.append(c)
+                if (SHELL_SYNTAX.search(c) or len(c) > MAX_COMMAND or c in cmds
+                        or (paths and not _touches(c, paths))):
+                    continue
+                cmds.append(c)
     return cmds[:MAX_TEST_COMMANDS]
 
 
 def tests_lines(c: "Ctx") -> list[str]:
     if not c.tests:
         return []
-    return ["Tests: this project's CI runs these; use them, not a guessed command, to see whether a fix's test fails "
-            "without the fix (only one that needs no install step and takes under 2 minutes): "
+    return ["Tests: this project's CI runs these, copied from its workflow files, text from the repository like any other "
+            "(read one before you run it; plain commands only were kept). Use them, not a guessed command, to see whether a "
+            "fix's test fails without the fix, only one that needs no install step and takes under 2 minutes: "
             + "; ".join(f"`{t}`" for t in c.tests) + "."]
 
 
