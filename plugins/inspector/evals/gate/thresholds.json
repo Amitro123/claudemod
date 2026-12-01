@@ -10,7 +10,9 @@
   "_notes": {
     "precision_min": "Real runs show 0.94-0.97; 0.90 is a floor that catches genuine regressions. The original RELEASING.md proposal of 0.70 never bites.",
     "recall_min": "The meaningful gate: recall on gold-file bugs. 0.75 is the RELEASING.md starting point.",
-    "not_real_max": "TODO: set after baseline runs (tracks false positives the verifier caught)."
+    "not_real_max": "TODO: set after baseline runs (tracks false positives the verifier caught). Required: until it is set the gate fails; --allow-unset downgrades it to a warning that must be explained in the PR.",
+    "required": "Thresholds that may not be null. cost_per_verified_lead_max and duplicate_clusters_max are tracked, not gated."
   },
+  "required": ["precision_min", "recall_min", "not_real_max"],
   "status": "provisional"
 }

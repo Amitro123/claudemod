@@ -11,7 +11,9 @@ When `<run>/plan/expect.json` exists (written by the plugin's plan.py) it replac
 the sweeper files and the verifier verdict files come from it, and the extra invariant `plan.phases` fails when a
 planned phase left its outputs missing or invalid (the model skipped the phase), or when no verify phase was planned.
 `--report` writes the same JSON elsewhere; a path inside the run folder is refused (exit 2).
-Exit 0 all invariants pass or are skipped, 1 at least one fails, 2 invalid input (no run folder, unreadable
+`--skip-reason ID=WHY` records why an invariant may be skipped; with `--release`, a skipped invariant without one
+fails the check (the release checklist runs it this way, so "a skip needs a written reason" is enforced, not prose).
+Exit 0 all invariants pass or are skipped (with --release: skipped with a reason), 1 at least one fails, 2 invalid input (no run folder, unreadable
 or invalid profile or override, unknown invariant id, bad --report path).
 """
 from __future__ import annotations
@@ -518,6 +520,10 @@ def main(argv=None) -> int:
     ap.add_argument("--override")
     ap.add_argument("--expect")
     ap.add_argument("--report")
+    ap.add_argument("--skip-reason", action="append", default=[], metavar="ID=WHY",
+                    help="why invariant ID may be skipped in this run; recorded in the report (repeatable)")
+    ap.add_argument("--release", action="store_true",
+                    help="release mode: a skipped invariant without --skip-reason fails the check (exit 1)")
     a = ap.parse_args(argv)
     try:
         if not os.path.isdir(a.run):
@@ -534,6 +540,15 @@ def main(argv=None) -> int:
         except (OSError, ValueError) as exc:
             raise Invalid(f"profile or override unreadable: {exc}")
         validate_profile(prof)
+        reasons: dict[str, str] = {}
+        for item in a.skip_reason:
+            cid, sep, why = item.partition("=")
+            cid, why = cid.strip(), why.strip()
+            if not sep or not why:
+                raise Invalid(f"--skip-reason {item!r}: use ID=WHY with a non-empty reason")
+            if cid not in CHECKS:
+                raise Invalid(f"--skip-reason {cid!r}: unknown invariant id")
+            reasons[cid] = why
         plan = load_plan(a.run)
         planned = apply_plan(prof, plan) if plan else None
         expect = None
@@ -559,9 +574,14 @@ def main(argv=None) -> int:
     out = []
     for cid in prof["invariants"]:
         status, ev = CHECKS[cid](run)
-        out.append({"id": cid, "status": status, "evidence": ev})
+        item = {"id": cid, "status": status, "evidence": ev}
+        if status == "skipped" and cid in reasons:
+            item["skip_reason"] = reasons[cid]
+        out.append(item)
+    unexplained = [x["id"] for x in out if x["status"] == "skipped" and "skip_reason" not in x]
     report = {"run": os.path.abspath(a.run), "profile": prof.get("name", ""),
-              "ok": not any(x["status"] == "fail" for x in out), "invariants": out}
+              "ok": not any(x["status"] == "fail" for x in out) and not (a.release and unexplained),
+              "release": a.release, "unexplained_skips": unexplained, "invariants": out}
     text = json.dumps(report, indent=2, ensure_ascii=False)
     if a.report:
         with open(a.report, "w", encoding="utf-8") as f:

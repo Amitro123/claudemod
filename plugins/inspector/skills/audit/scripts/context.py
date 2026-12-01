@@ -72,26 +72,48 @@ def strip_credentials(url: str) -> str:
     return re.sub(r"^[^@/]+:[^@/]+@", "", url)
 
 
+def _on(host: str, domain: str) -> bool:
+    """`host` is `domain` or a subdomain of it: a DNS-label boundary, so `evilgithub.com` is not GitHub."""
+    return host == domain or host.endswith("." + domain)
+
+
+def split_remote(url: str) -> tuple[str, str] | None:
+    """(host, repository path) of a remote, without credentials, port, query, fragment or a terminal `.git`.
+    URL remotes are parsed with urlsplit; scp-like ones (`git@host:o/r.git`) separately."""
+    if "://" in url:
+        parts = urlsplit(url)
+        host, path = (parts.hostname or "").lower(), parts.path
+    else:
+        m = re.match(r"^(?:[^@/]+@)?([^/:]+)[/:](.+)$", url)
+        if not m:
+            return None
+        host, path = m.group(1).lower(), re.split(r"[?#]", m.group(2), maxsplit=1)[0]
+    path = path.strip("/")
+    if path.endswith(".git"):
+        path = path[:-4]
+    return (host, path) if host and path else None
+
+
 def classify_remote(url: str) -> dict:
     u = strip_credentials(url)
     out = {"url": u, "kind": "other", "host": None, "owner": None, "project": None, "repo": None}
-    m = re.match(r"^(?:[\w+]+://)?(?:[^@/]+@)?([^/:]+)[/:](.+?)(?:\.git)?/?$", u)
-    if not m:
+    split = split_remote(url)            # the identity comes from the URL's parts; only the redacted URL is shown
+    if not split:
         return out
-    host, path = m.group(1).lower(), m.group(2)
+    host, path = split
     out["host"] = host
     segs = [s for s in path.split("/") if s]
-    if host.endswith("github.com") and len(segs) >= 2:
+    if _on(host, "github.com") and len(segs) >= 2:
         out.update(kind="github", owner=segs[-2], repo=segs[-1])
     elif host == "dev.azure.com" and "_git" in segs:
         i = segs.index("_git")
         out.update(kind="azure-devops", owner=segs[0], project=segs[i - 1] if i >= 2 else None, repo=segs[i + 1] if i + 1 < len(segs) else None)
     elif host == "ssh.dev.azure.com" and len(segs) >= 4:
         out.update(kind="azure-devops", owner=segs[1], project=segs[2], repo=segs[3])
-    elif host.endswith("visualstudio.com") and "_git" in segs:
+    elif _on(host, "visualstudio.com") and "_git" in segs:
         i = segs.index("_git")
         out.update(kind="azure-devops", owner=host.split(".")[0], project=segs[i - 1] if i >= 1 else None, repo=segs[i + 1] if i + 1 < len(segs) else None)
-    elif host.endswith("gitlab.com") and len(segs) >= 2:
+    elif _on(host, "gitlab.com") and len(segs) >= 2:
         out.update(kind="gitlab", owner="/".join(segs[:-1]), repo=segs[-1])
     return out
 

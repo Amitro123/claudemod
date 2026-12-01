@@ -20,13 +20,20 @@ MODEL_ARGS=(); [ -n "${MODEL:-}" ] && MODEL_ARGS=(--model "$MODEL")
 
 if [ "$#" -gt 0 ]; then IDS=("$@"); else IDS=(); for d in evals/*/case.yaml; do IDS+=("$(basename "$(dirname "$d")")"); done; fi
 
+failed=0
 for id in "${IDS[@]}"; do
   echo "=== $id"
+  rm -f "$OUT/out-${id}.json"               # a stale result from an earlier run must never pass for this one
+  rc=0
   claude plugin eval . --case "${id}*" --runs "$RUNS" -j "$JOBS" --max-cost-usd "$MAX_COST" \
     --ablation "$ABLATION" --scaffold --no-publish --trust-plugin \
     "${MODEL_ARGS[@]}" --json "$OUT/out-${id}.json" --allow-tools Bash Write Agent "${KEEP_ARGS[@]}" \
-    > "$OUT/log-${id}.txt" 2>&1
-  echo "exit $?  (log: $OUT/log-${id}.txt)"
+    > "$OUT/log-${id}.txt" 2>&1 || rc=$?
+  echo "exit $rc  (log: $OUT/log-${id}.txt)"
+  [ "$rc" -eq 0 ] || failed=1
+  # Exit 0 is not enough: the result must hold every requested arm and run, each scored and graded.
+  python3 evals/check_eval_output.py --json "$OUT/out-${id}.json" --case-prefix "$id" \
+    --arms "$ABLATION" --runs "$RUNS" || failed=1
 done
 
 python3 - "$OUT" "${IDS[@]}" <<'PYEOF'
@@ -38,12 +45,20 @@ for i in ids:
     p = os.path.join(out, "out-%s.json" % i)
     if not os.path.exists(p):
         print("%-34s no-json" % i); continue
-    d = json.load(open(p)); tot += d.get("costUsd", 0) or 0
+    try:
+        d = json.load(open(p))
+    except ValueError:
+        print("%-34s unreadable-json" % i); continue
+    tot += d.get("costUsd", 0) or 0
     for c in d.get("cases", []):
         for arm, runs in c.get("arms", {}).items():
-            s = [r["score"] for r in runs]
+            s = [r["score"] for r in runs if isinstance(r, dict) and isinstance(r.get("score"), (int, float))]
             if s:
                 print("%-34s %-6s %6.2f %6.2f %6.2f %8.2f" % (c["name"][:34], arm, sum(s) / len(s), min(s), max(s),
-                                                       sum(r.get("costUsd", 0) for r in runs)))
+                                                       sum(r.get("costUsd", 0) or 0 for r in runs if isinstance(r, dict))))
 print("total cost: $%.2f" % tot)
 PYEOF
+if [ "$failed" -ne 0 ]; then
+  echo "FAILED: at least one case failed or is incomplete; the table above is not release evidence." >&2
+  exit 1
+fi
