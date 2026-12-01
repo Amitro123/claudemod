@@ -78,7 +78,7 @@ def test_a_ref_that_looks_like_an_option_is_refused(collected):
 def test_normalizer_blanks_only_the_volatile_plugin_fields(collected):
     _, ev = collected
     n = normalize.normalize_json(ev)
-    assert n["snapshot"]["plugin"] == {"path": "<PLUGIN>", "fingerprint": "<FINGERPRINT>", "version": "<VERSION>"}
+    assert n["snapshot"]["plugin"] == {"path": "<PLUGIN>", "fingerprint": "<FINGERPRINT>", "version": "<VERSION>", "files": "<FILES>"}
     assert n["snapshot"]["options"] == ev["snapshot"]["options"] and n["snapshot"]["schema"] == 1
 
 

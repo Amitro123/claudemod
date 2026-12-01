@@ -111,6 +111,24 @@ def in_scope(file_path: str, paths) -> bool:
     return not prefixes or any(file_path == p or file_path.startswith(p + "/") for p in prefixes)
 
 
+# A unit is about --path when at least this share of its changed code lines are under it. Below it, the unit only touched the path in
+# passing (a comment, a one-line import in a large change elsewhere): working it would study whatever else it changed (issue #224: six
+# cases about unrelated modules). A fifth is low on purpose: a fix that spans components (SKILL.md: "fixes spanning 2+ components") often
+# has a third of its lines in the component a --path names, and that is the seam the run is for. --path-share 0 keeps every unit that touches it.
+PATH_SHARE = 0.2
+
+
+def unit_path_share(u: "Unit", path) -> float:
+    """The share of `u`'s changed code lines (additions plus deletions, tests and docs as the blame skips them) that are under
+    --path. A unit with no counted lines (a pure rename, a mode change) is 1.0 when any file is under it: nothing to weigh."""
+    files = [f for f in u.files if blamed(f["path"])] or list(u.files)
+    total = sum(f["ins"] + f["del"] for f in files)
+    inside = sum(f["ins"] + f["del"] for f in files if in_scope(f["path"], path))
+    if total:
+        return inside / total
+    return 1.0 if any(in_scope(f["path"], path) for f in files) else 0.0
+
+
 def blamed(path: str) -> bool:
     return bool(INSTRUCTIONS.search(path)) or not NOT_BLAMED.search(path)
 
@@ -1003,7 +1021,8 @@ def investigate(repo: str, ref: str = "HEAD", since: str | None = None, limit: i
                 cache_dir: str | None = None, use_cache: bool = True,
                 excludes: list[str] | None = None, github: bool = False, gh_run=None,
                 refresh_github: bool = False, gh_now=None, decision_model: str | None = None,
-                decision_cut: float = decide.DEFAULT_CUT, decide_post=None, treat_as_fix: list[str] | None = None) -> dict:
+                decision_cut: float = decide.DEFAULT_CUT, decide_post=None, treat_as_fix: list[str] | None = None,
+                path_share: float = PATH_SHARE) -> dict:
     """`unit`: one unit, or a list (the union is worked, each as a fix). `treat_as_fix`: units of the work window that
     are worked as fixes without narrowing it (a chain of follow-ups whose titles the regex cannot read).
     `github`: read each PR of the work window through gh (labels, closing issues; gh_enrich) before blame;
@@ -1058,8 +1077,25 @@ def investigate(repo: str, ref: str = "HEAD", since: str | None = None, limit: i
             raise RuntimeError(f"--treat-as-fix {t} names {h.label()}, which is not in the work window "
                                f"(widen it with --max or --since, or add --unit {t})")
         treat_hits.append((t, h))
+    path_scope = None
     if path:
-        work_shas = {s for s in work_shas if any(in_scope(f["path"], path) for f in by_sha[s].files)}
+        # --path narrows to the units that are about it: the ones that touch it, and of those the ones with at least PATH_SHARE of their
+        # code lines under it (or named with --unit, which is the person's word). The rest are listed, not worked.
+        window = set(work_shas)
+        touching = {s for s in window if any(in_scope(f["path"], path) for f in by_sha[s].files)}
+        named_now = {h.sha for h in named_hits}
+        passing = []
+        keep = set()
+        for sha in touching:
+            u = by_sha[sha]
+            share = unit_path_share(u, path)
+            if share >= path_share or sha in named_now:
+                keep.add(sha)
+            else:
+                passing.append({"unit": u.label(), "title": u.title, "share": round(share, 2)})
+        passing.sort(key=lambda x: x["unit"])
+        work_shas = keep
+        path_scope = {"units": len(window), "touch": len(touching), "worked": len(keep), "in_passing": passing, "min_share": path_share}
     ignore, ignore_id = None, ""
     if os.path.exists(os.path.join(info.toplevel, ".git-blame-ignore-revs")):
         ignore = os.path.join(info.toplevel, ".git-blame-ignore-revs")
@@ -1195,6 +1231,7 @@ def investigate(repo: str, ref: str = "HEAD", since: str | None = None, limit: i
         "units": len(worked), "fixes": len(fixes),
         **({"follow_up_candidates": follow_ups} if follow_ups else {}),
         **({"treat_as_fix": [h.label() for _, h in treat_hits]} if treat_hits else {}),
+        **({"path_scope": path_scope} if path_scope is not None else {}),
         "fix_of_fix": [u.label() for u in fixes if u.fix_of_fix],
         "multi_component_fixes": [u.label() for u in fixes if "multi-component" in u.tags],
         "hotspot_files": hot.most_common(15),
@@ -1693,6 +1730,9 @@ def follow_up_note(r: dict) -> str:
     elif cands:
         note += (f"; {len(cands)} more candidate{'s' if len(cands) != 1 else ''} by follow-up signals, not worked "
                  f"({', '.join(c['unit'] for c in cands[:8])}): name them with --treat-as-fix to work them")
+    elif r["fixes"] == 0 and not r.get("unit") and (r.get("path_scope") or {}).get("worked") == 0 and r["path_scope"]["units"]:
+        note += (f"; --path left nothing to work: {r['path_scope']['touch']} of {r['path_scope']['units']} units touch it and "
+                 f"{len(r['path_scope']['in_passing'])} only in passing; check the prefix, or work a unit with --unit '#N'")
     elif r["fixes"] == 0 and not r.get("unit"):
         note += ("; no unit says fix and none reads as a follow-up: if this history is a chain of follow-ups, name units with "
                  "--treat-as-fix '#N' (repeatable) or work them with --unit '#N' --unit '#M'")
@@ -1705,9 +1745,17 @@ def markdown(r: dict) -> str:
     L = [f"# Evidence: {r['repo']} ({r.get('ref_requested', r['ref'])} = {r['ref_sha'][:12]}{', ' + scope if scope else ''})", ""]
     if r.get("snapshot"):
         plugin = r["snapshot"]["plugin"]
-        L += [f"Inspector {plugin['version']} · fingerprint {plugin['fingerprint'][:12]}",
+        L += [f"Inspector {plugin['version']} · fingerprint {plugin['fingerprint'][:12]}" + (f" · {plugin['files']} files" if plugin.get('files') else ""),
               f"Plugin files: `{plugin['path']}`", ""]
     L += [f"> **Warning**: {w}" for w in r["warnings"]] + ([""] if r["warnings"] else [])
+    ps = r.get("path_scope")
+    if ps:
+        L += [f"- {ps['touch']} of {ps['units']} units in the window touch --path {', '.join(snapshot.path_list(r['path']))}; {ps['worked']} worked "
+              f"(at least {int(ps['min_share'] * 100)}% of their changed code lines are under it)" if ps["touch"] else
+              f"- 0 of {ps['units']} units touch --path {', '.join(snapshot.path_list(r['path']))}: nothing is in scope (check the prefix)"]
+        if ps["in_passing"]:
+            L += ["- Units that touch --path only in passing, not worked (work one with `--unit '#N'`): "
+                  + "; ".join(f"{x['unit']} {x['title'][:60]!r} ({int(x['share'] * 100)}% under it)" for x in ps["in_passing"][:12])]
     L += [f"- Units in the work window: {r['units']}; likely fixes: {r['fixes']}" + follow_up_note(r),
           f"- Fix-of-fix (a fix changed lines an earlier fix wrote) `↺`: {', '.join(r['fix_of_fix']) or 'none'}",
           f"- Fixes spanning 2+ components: {', '.join(r['multi_component_fixes']) or 'none'}",
@@ -2044,7 +2092,10 @@ def main(argv=None) -> int:
                     help="work this unit of the window as a fix although the verdict says no (repeatable; the window is not narrowed). "
                          "For a chain of follow-up PRs whose titles do not say fix")
     ap.add_argument("--path", action="append",
-                    help="work only the units that touch this path prefix (repeatable: --path a/ --path b/ works the union)")
+                    help="work only the units that are about this path prefix (repeatable: --path a/ --path b/ works the union): "
+                         "those with at least --path-share of their changed code lines under it; the others are listed as touching it in passing")
+    ap.add_argument("--path-share", type=float, default=PATH_SHARE, metavar="F",
+                    help=f"with --path: the share (0 to 1) of a unit's changed code lines that must be under it (default {PATH_SHARE}; 0 keeps every unit that touches it)")
     ap.add_argument("--component-root", action="append", default=[],
                     help="a top-level folder whose subfolders are components (repeatable; adds to the defaults)")
     ap.add_argument("--budget", type=int, default=None, help=f"cases to triage and write dossiers for (default 12; {RECON_BUDGET} with --recon)")
@@ -2134,7 +2185,8 @@ def main(argv=None) -> int:
                         a.cache_dir, not a.no_cache,
                         effective_excludes(a.path, a.component_root, a.exclude, not a.no_default_excludes),
                         github=not a.no_github, refresh_github=a.refresh_github,
-                        decision_model=a.decision_model, decision_cut=a.decision_cut, treat_as_fix=a.treat_as_fix)
+                        decision_model=a.decision_model, decision_cut=a.decision_cut, treat_as_fix=a.treat_as_fix,
+                        path_share=a.path_share)
     except AmbiguousUnit as e:
         print(f"evidence.py: {e}", file=sys.stderr)
         return 2

@@ -23,6 +23,10 @@ breaks or the fixed bug it copies) and 6 (the case file, in its references/case-
 Don't run the collector's whole run again: the brief has its result. Don't start other agents.
 Work the cases the brief lists, in its order, within its budget. Optional: at most 25 tool calls per case.
 
+If the brief gives `Allowed paths`, read the code under them and treat anything else as out of scope: a file you read outside them goes under
+`## Out of scope reads` in the case file (path, why, which claim used it), and a lead whose `where` is outside carries `out_of_scope: true`.
+Evidence you took from an out-of-scope file is marked so; it is not presented as a finding of the scoped code.
+
 Each lead has a mechanism and an impact, and they are two claims. Trace the impact line by line
 from the failing point (what runs after it, what it skips), or cite where the host's behaviour is
 written, or mark it unverified. A mechanism you read doesn't make its impact read.

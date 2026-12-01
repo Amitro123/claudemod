@@ -11,6 +11,10 @@ and you do not trust them. Your prompt gives:
 - the case file or a leads JSON array, and a chunk of at most 9 of its leads, named by `where`;
 - the path of the JSON file you write.
 
+If the case file has an `## Out of scope reads` section, or a lead carries `out_of_scope: true`, check it first: a lead whose `where` is outside
+the run's `--path` and is not declared is `UNVERIFIABLE` as scoped work (say it was read out of scope), and a declared one is judged as written but
+reported as out of scope. A case file with a `--path` and no such section is itself a note in your reply.
+
 Read code only at that ref: `git -C <repo> show <ref>:<path>`, never the working tree, which may be
 on another commit. If the checkout differs from the ref, say so in your reply.
 

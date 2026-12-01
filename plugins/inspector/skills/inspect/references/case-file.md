@@ -38,6 +38,12 @@ The code files fixes return to, and why (one line each).
 The case cards, largest pattern first; within a pattern, oldest first. The cards worked from
 titles only go last, one line each.
 
+## Out of scope reads
+
+When the run was scoped with `--path`: every file the investigator read outside it (an infrastructure template, a dashboard
+export, another module), with the reason, and which lead or claim used it. A lead whose `where` is there carries `out_of_scope: true`. Write
+"none" when everything read was inside the paths, or when the run had no `--path`.
+
 ## Open leads
 
 | # | Level | Where | What breaks | Impact (its own level) | Breaks (promise or sibling of) | Class | Seam | The change it needs | Test that proves it |

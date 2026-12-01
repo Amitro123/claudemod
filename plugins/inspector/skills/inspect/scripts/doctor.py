@@ -2,7 +2,8 @@
 """Report this Inspector copy and compare a specified installed/source copy, read-only.
 
 python doctor.py --repo . [--compare-plugin /path/to/other/inspector] [--evidence evidence.json]
-This cannot determine which copy an existing Claude session has loaded.
+Prints this copy's version, fingerprint and file count; `--compare-plugin` against a clean checkout or install says whether the contents are the same (a
+copy registered with the same version can still lack files). This cannot determine which copy an existing Claude session has loaded.
 """
 from __future__ import annotations
 

@@ -119,6 +119,9 @@ class Ctx:
         # The collector ran with --decision-model: text of this run already goes to OpenRouter, so the merge may ask
         # it about the possible duplicates too. Without it the merge command never sends anything.
         self.dedupe_model = isinstance(ev.get("decision_model"), dict)
+        # The collector's --path (a string, a list or null): where the brief says this run is about.
+        p = ev.get("path")
+        self.paths = [x.strip().strip("/") for x in ([p] if isinstance(p, str) else p if isinstance(p, list) else []) if isinstance(x, str) and x.strip()]
         unknown = [x for x in dropped or [] if x not in cases]
         if unknown:
             raise Invalid(f"--drop {', '.join(unknown)}: not a case of this run (cases: {', '.join(cases) or 'none'})")
@@ -394,6 +397,10 @@ def investigator_prompt(c: Ctx, ids: list[int] | None = None, k: int | None = No
         f"Repository: {c.repo}, ref {c.ref}. Method: {c.skill_root}/SKILL.md (steps 1, 3, 4, 5, 6) and its references/.",
         *share, "The collector has run; do not run it again. Cases to work, in order:", cases,
         f"Collector summary: {c.run}/evidence.md. Case file: write it to {case_file}.",
+        *([f"Allowed paths: {', '.join(c.paths)}. Read the code under them. A file outside them that you read anyway (an infrastructure "
+           "template, a dashboard export, another module) goes under `## Out of scope reads` in the case file, with the reason; evidence "
+           "from it is marked out of scope, and a lead whose `where` is there carries `\"out_of_scope\": true`. The verifier checks that heading."]
+          if c.paths else []),
         f"Also write the open leads, as the JSON array of your hand-back block, to {leads}.",
         f"Budget: at most 25 tool calls per case. {EVIDENCE}", ""])
 
@@ -661,12 +668,26 @@ def plan_md(c: Ctx, doc: dict, verify: dict | None) -> str:
     return "\n".join(L)
 
 
-def build_verify(c: Ctx, files: dict) -> dict:
-    lp = os.path.join(c.run, "leads.json")
+def checked_leads(run: str) -> list[dict]:
+    """leads.json as `--phase verify` needs it, and as `--check-leads` reports on it: one file, an array of objects each with a
+    `where`, and the shapes merge_cards.py and merge_verdicts.py refuse (leadsio.validate_leads). Raises Invalid naming the file."""
+    lp = os.path.join(run, "leads.json")
+    if not os.path.isfile(lp):
+        raise Invalid(f"{posix(lp)}: missing; merge_cards.py writes it from the case file's leads (SKILL.md step 5), run it first")
     try:
         leads = leadsio.read_leads_json(lp)
     except leadsio.LeadsError as e:
         raise Invalid(f"{posix(lp)}: {str(e).split(': ', 1)[-1]}")
+    try:
+        leadsio.validate_leads(leads, "leads.json")
+    except leadsio.LeadsError as e:          # its message already names each item path (leads.json[0].complete: ...)
+        raise Invalid(f"{posix(lp)}: {e}")
+    return leads
+
+
+def build_verify(c: Ctx, files: dict) -> dict:
+    lp = os.path.join(c.run, "leads.json")
+    leads = checked_leads(c.run)
     # The chunk files stay the leads, verbatim. A lead's id is the one merge_cards.py wrote, else L<position> in leads.json; the
     # verifier prompt lists the ids beside the `where` values, so a verdict can name its lead (merge_verdicts.py joins on id first).
     lead_ids = {id(x): leadsio.lead_id(x, n) for n, x in enumerate(leads, 1)}
@@ -1191,6 +1212,8 @@ def main(argv=None) -> int:
     ap.add_argument("--reader", type=int, metavar="K", help="required with --claim: the claiming reader; refused while it holds an unfinished case")
     ap.add_argument("--claim", type=int, metavar="N", help="a case reader's claim on queued case N: writes its stub card "
                     "only if none exists (exit 0 claimed, 3 taken)")
+    ap.add_argument("--check-leads", action="store_true", help="write nothing; check <run>/leads.json the way --phase verify reads it "
+                    "(UTF-8 with or without a BOM, an array, an object with a `where` in each, the shapes the merge scripts refuse) and say what is wrong")
     ap.add_argument("--status", action="store_true", help="write nothing; say which planned outputs are missing and what to start again")
     ap.add_argument("--next", action="store_true", help="do the next step and stop (a call budget of 2 per prompt is enough for a phase): "
                     "agents left: print which to start; only script steps left: run the first one (merge_cards, crosscheck, merge_case_files, "
@@ -1216,6 +1239,14 @@ def main(argv=None) -> int:
             return 2
         sys.stdout.write(text)
         return code
+    if a.check_leads:
+        try:
+            n = len(checked_leads(a.run))
+        except Invalid as e:
+            print(f"plan.py: {e}", file=sys.stderr)
+            return 2
+        print(f"{posix(os.path.join(a.run, 'leads.json'))}: {n} leads, readable by --phase verify")
+        return 0
     if a.status:
         try:
             code, text = status(a.run)

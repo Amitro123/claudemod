@@ -46,7 +46,7 @@ A **unit** is one step of the branch's first-parent history: a merged PR (merge 
 | none, an earlier case file | the units after the sha it was investigated through | `--since <sha>` |
 | `#N` or a sha | that one unit: its culprits, and siblings of its bug in today's code | `--unit '#N'` or `--unit <sha>` |
 | `since <ref or YYYY-MM-DD>` | the units after it | `--since <ref or date>` |
-| a path (`plugins/x`, `src/auth`) | the units that touch it | `--path <path>` (repeat for several: the union) |
+| a path (`plugins/x`, `src/auth`) | the units that are about it: at least a fifth of their changed code lines under it (`--path-share F`; 0 keeps every unit that touches it). The rest are listed as touching it in passing; `--unit '#N'` works one. `0 of N units touch --path` means the prefix matched nothing | `--path <path>` (repeat for several: the union) |
 | `recon <path>`, before changing a seam | the units that touch it: at most 5 dossiers | `--recon --path <path>` |
 
 An earlier case file is the newest `docs/inspector/*-case.md`, whose last line reads
