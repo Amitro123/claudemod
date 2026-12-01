@@ -88,13 +88,16 @@ export const ROLE_PROMPTS: Record<Role, string> = {
 
 // ---------- reading the agents' answers ----------
 
-// The spec-writer ends with:  TASKS:  then lines  "1. [high] Title (needs 2, 3)".
+// The spec-writer ends with:  TASKS:  then lines  "1. [high] Title (needs 2, 3)". The list is read in the shapes a
+// model writes it, not only the template's: "needs 1 and 2 and 3", "1 & 2 & 3", "1, 2, and 3", "needs: 1", "#1",
+// "depends on 1" (inspector run on plugins/factory, 2026-12-01, L5: those left dependsOn empty, the clause in the title).
+const DEPS = /\((?:needs|depends\s+on)\s*:?\s*(#?\d+(?:\s*(?:,\s*(?:and\s+)?|&|\band\b)\s*#?\d+)*)\s*\)/.source
 export function parseTasks(answer: string): SpecTask[] {
   const at = answer.lastIndexOf('TASKS:')
   if (at < 0) return []
   const out: SpecTask[] = []
   for (const raw of answer.slice(at + 6).split('\n')) {
-    const m = /^\s*(?:[-*•]\s+(?:\d+[.)]\s*)?|\**\d+[.)]\**\s*)\**\[(high|medium|low)\]\**[\s:—–-]*(.+?)\s*(?:\(needs ([\d,\s]+(?:(?:and|&)\s*\d+)?)\))?\s*$/i.exec(raw)
+    const m = new RegExp(`^\\s*(?:[-*•]\\s+(?:\\d+[.)]\\s*)?|\\**\\d+[.)]\\**\\s*)\\**\\[(high|medium|low)\\]\\**[\\s:—–-]*(.+?)\\s*(?:${DEPS})?\\s*$`, 'i').exec(raw)
     if (!m) continue
     out.push({ title: m[2]!.trim(), priority: m[1]!.toLowerCase() as SpecTask['priority'], dependsOn: ((m[3] ?? '').match(/\d+/g) ?? []).map(Number) })
   }
@@ -239,8 +242,10 @@ export function parseBuilderTests(answer: string): { text: string; failing: bool
 export const summaryOf = (answer: string) => lastLines(answer.split('\n').filter(l => !/^[\s*_>-]*TESTS:/i.test(l)).join('\n'), 2)
 
 // The feature says not to push or not to open the PR: the factory hands the person the commands instead.
+// "do not", "don't" with a straight or a curly apostrophe, and the modal forms ("must not", "mustn't",
+// "should not", "shouldn't"): inspector run on plugins/factory, 2026-12-01, L12, where those read as allowed.
 export const forbidsPush = (feature: string) =>
-  /\b(do\s*n[o']?t|never|without|no)\s+(git\s+)?push(ing)?\b(?!\s*(notification|message|alert))|\b(do\s*n[o']?t|never|without)\s+(open(ing)?|creat(e|ing))\s+(a\s+|the\s+)?(pr|pull\s+request)\b|(אל|לא|בלי)\s+ל?(תדחוף|לדחוף|דחיפה|push)/i.test(feature)
+  /\b((do|must|should)\s*n[o'’]?t|never|without|no)\s+(git\s+)?push(ing)?\b(?!\s*(notification|message|alert))|\b((do|must|should)\s*n[o'’]?t|never|without)\s+(open(ing)?|creat(e|ing))\s+(a\s+|the\s+)?(pr|pull\s+request)\b|(אל|לא|בלי)\s+ל?(תדחוף|לדחוף|דחיפה|push)/i.test(feature)
 
 // The approver ends with:  DECISION: APPROVE | ESCALATE  and  REASON: one line. No decision at all is
 // null (it decided nothing: the run waits for a Retry); both is an escalation.
@@ -532,6 +537,11 @@ export function skepticPrompt(run: Run, findings: { role: Reviewer; finding: Fin
 }
 
 // `stat`: git's list of the files the change touched, so the approver can hold them against the spec.
+type Ruled = NonNullable<Run['refuted']>[number]
+const rulingLine = (x: Ruled) => `- ${x.role} [${x.finding.severity}] ${x.finding.where} ${x.finding.text}: ${x.ruling}, ${x.why}`
+const fixedOf = (run: Run) => (run.refuted ?? []).filter(x => x.ruling === 'fixed')
+const setAsideOf = (run: Run) => (run.refuted ?? []).filter(x => x.ruling !== 'fixed')
+
 export function approvePrompt(run: Run, stat = ''): string {
   const skipped = run.reviews.filter(r => r.state === 'skip').map(r => reviewerLabel(r.role))
   const reviews = run.reviews.filter(r => r.state !== 'skip').map(r =>
@@ -550,7 +560,10 @@ export function approvePrompt(run: Run, stat = ''): string {
     ...intakeLines(run),
     ...(skipped.length ? [`Not run this round, by the review route (risk and surfaces, not an agent's choice): ${skipped.join(', ')}.`] : []),
     ...(run.route?.focus.length ? ['What this diff called for:', ...run.route.focus.map(f => `- ${f}`)] : []),
-    ...(run.refuted?.length ? ["Findings the skeptic set aside with evidence (not fixed, on purpose): refuted, downgraded, a design choice (the person's call: name it in your reason) or unverified (what would settle it is given):", ...run.refuted.map(x => `- ${x.role} [${x.finding.severity}] ${x.finding.where} ${x.finding.text}: ${x.ruling}, ${x.why}`)] : []),
+    // A FIXED ruling was real and has been fixed since: under "not fixed, on purpose" the approver read it as set
+    // aside (inspector run on plugins/factory, 2026-12-01, L17). It gets its own header, to check against the diff.
+    ...(setAsideOf(run).length ? ["Findings the skeptic set aside with evidence (not fixed, on purpose): refuted, downgraded, a design choice (the person's call: name it in your reason) or unverified (what would settle it is given):", ...setAsideOf(run).map(rulingLine)] : []),
+    ...(fixedOf(run).length ? ['Findings the skeptic found real and fixed since the reviewers read the change (check that the fix is in the diff you approve):', ...fixedOf(run).map(rulingLine)] : []),
     `Checks the factory ran itself, in the worktree, after the last build: ${ranChecks(run).length ? run.checks.map(c => `${c.cmd} ${checkWord(c)}`).join(', ') : `NONE RAN. ${run.checksNote || 'none configured'}`}.${ranChecks(run).length ? ' A reviewer or the builder who says it couldn\'t run one of these is covered by this result.' : ''}`,
     ...(ranChecks(run).length && run.checksNote ? [`Check notes: ${run.checksNote}`] : []),
     ...(stat ? [`Files the change touched:\n${stat}`, "Hold them against the spec's Design and Code map: a file, dependency or public interface the spec doesn't name is scope it didn't ask for. Name it in your reason, and ESCALATE unless it is plainly needed to meet a criterion."] : []),
