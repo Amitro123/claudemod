@@ -2,7 +2,7 @@
 
     python board.py --board RUN/board.jsonl add KEY VALUE --by AGENT --evidence "command -> what it showed" [--level read]
     python board.py --board RUN/board.jsonl get [KEY | PREFIX*] --by AGENT [--min-level read] [--history] [--json] [--max-age MINUTES]
-    python board.py --board RUN/board.jsonl seed --from context.json --by main     # facts from /inspector:audit's context
+    python board.py --board RUN/board.jsonl seed --from context.json --by main     # facts from /auditor:audit's context
     python board.py --board RUN/board.jsonl keys                                   # the current keys, for a brief
     python board.py --board RUN/board.jsonl show                                   # facts, who wrote them, who read what
     (--board may be left out when $AGENT_BOARD names the file.)
@@ -381,7 +381,7 @@ def slug(name: str) -> str:
 
 
 def flatten_context(ctx: dict) -> list[tuple[str, str, str]]:
-    """The facts every auditor needs, from /inspector:audit's context.json."""
+    """The facts every auditor needs, from /auditor:audit's context.json."""
     out: list[tuple[str, str, str]] = []
     root = Path((ctx.get("repo") or {}).get("root") or "") if (ctx.get("repo") or {}).get("root") else None
     w = ctx.get("window") or {}

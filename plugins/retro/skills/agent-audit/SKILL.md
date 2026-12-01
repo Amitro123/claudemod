@@ -1,7 +1,7 @@
 ---
 name: agent-audit
 description: "Audits the sub-agents of a session and finds who owns each problem: the brief (the skill or main agent that wrote the instructions), the sub-agent's execution, the host (a tool blocked, auth), or the model chosen. For each agent: the brief it got, what its own transcript shows (calls, failures, loops, files written, commands run), budget, deliverables, read-only rule, report against transcript. Across sessions, an eval of a skill's briefs and of model choices. /retro:agent-audit [session | latest] [--reports DIR] [--all --skill NAME]."
-when_to_use: "The user wants to know whether sub-agents did what they were asked, whether a skill gives its sub-agents good instructions, whether a task got the right model (haiku or sonnet), how many calls each agent took, or wants tighter briefs and budgets: 'did the subagents do what I expected', 'is my skill briefing its agents well', 'which agent should run on which model', 'audit the agents', 'בדוק את הסוכנים', 'האם הסאב-אייג'נטים עשו מה שביקשתי'. Not for auditing a repository or infrastructure (that is /inspector:audit)."
+when_to_use: "The user wants to know whether sub-agents did what they were asked, whether a skill gives its sub-agents good instructions, whether a task got the right model (haiku or sonnet), how many calls each agent took, or wants tighter briefs and budgets: 'did the subagents do what I expected', 'is my skill briefing its agents well', 'which agent should run on which model', 'audit the agents', 'בדוק את הסוכנים', 'האם הסאב-אייג'נטים עשו מה שביקשתי'. Not for auditing a repository or infrastructure (that is /auditor:audit)."
 ---
 
 # Sub-agent audit

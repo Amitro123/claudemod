@@ -1,4 +1,4 @@
-"""/inspector:audit scripts: context.py on a repository with a remote, scan.py never printing a value, table.py's refusals."""
+"""/auditor:audit scripts: context.py on a repository with a remote, scan.py never printing a value, table.py's refusals."""
 from __future__ import annotations
 
 import json
@@ -175,7 +175,7 @@ def test_audit_skill_names_only_files_that_exist():
         assert ref in skill and (SCRIPTS.parent / ref).exists()
     agents = SCRIPTS.parent.parent.parent / "agents"
     assert (agents / "auditor.md").exists() and (agents / "audit-verifier.md").exists()
-    assert "inspector:auditor" in skill and "inspector:audit-verifier" in skill
+    assert "auditor:auditor" in skill and "auditor:audit-verifier" in skill
 
 
 def git_repo(tmp: Path) -> tuple[Path, dict]:

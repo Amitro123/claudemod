@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-ROOTS = [Path(__file__).resolve().parents[2] / p for p in ("inspector", "retro")]
+ROOTS = [Path(__file__).resolve().parents[2] / p for p in ("inspector", "auditor", "retro")]
 FILES = sorted(f for r in ROOTS for f in r.rglob("*.py") if "__pycache__" not in f.parts)
 
 

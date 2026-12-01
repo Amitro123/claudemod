@@ -1,0 +1,13 @@
+# Auditor changelog
+
+## 0.1.0
+
+- Added: the audit, moved out of the inspector plugin (inspector 0.9.0's `/inspector:audit`) into a plugin of its own.
+  The skill, its scripts (`context.py`, `scan.py`, `board.py`, `table.py`) and its two agents are unchanged apart from
+  their names: `/auditor:audit`, `auditor:auditor`, `auditor:audit-verifier`. Install it with
+  `/plugin install auditor@claudemod`.
+- Changed: `table.py` loads the secret masker from `scripts/decide.py` next to it, a byte-identical copy of the
+  inspector's `skills/inspect/scripts/decide.py` (an installed plugin cannot read another plugin's files).
+  `tests/test_copies.py` fails when the two differ, as retro's test does for `board.py`.
+- Includes the inspector's 2026-12-01 review fixes to the audit scripts (findings 3, 4 and 11: the email allowlist on
+  a DNS-label boundary, board records checked against their schema, remote URLs split with `urlsplit`).

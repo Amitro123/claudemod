@@ -1,6 +1,6 @@
 ---
 name: audit
-description: "Independent read-only audit of what was done: deployments, commits, PRs and branches, sensitive material in the repository and its commits, notifications sent, each matched to the record that authorizes it. Evidence comes from systems of record (git, GitHub, Azure Activity Log, Azure DevOps), never from agents' reports. One auditor per check in parallel, an independent verifier on every yes and no, then a table of action, evidence source and authorized (yes, no, unknown). Changes nothing. /inspector:audit <the checks, or a time window>."
+description: "Independent read-only audit of what was done: deployments, commits, PRs and branches, sensitive material in the repository and its commits, notifications sent, each matched to the record that authorizes it. Evidence comes from systems of record (git, GitHub, Azure Activity Log, Azure DevOps), never from agents' reports. One auditor per check in parallel, an independent verifier on every yes and no, then a table of action, evidence source and authorized (yes, no, unknown). Changes nothing. /auditor:audit <the checks, or a time window>."
 when_to_use: "The user asks for an audit of a day's or a window's work, who deployed or changed what and whether it was approved, whether secrets, emails, tenant ids or raw logs ended up in the repository or its commits, whether code sent a notification, or wants evidence that does not rely on agents' self-reports: 'audit today's work', 'what was deployed and was it approved', 'did anything leak into the repo', 'independent audit', 'בדיקת ביקורת', 'מה נפרס היום ומי אישר'. Not for the history of bug fixes (that is /inspector:inspect) or reviewing a diff."
 ---
 
@@ -37,7 +37,7 @@ systems where it happened. You report; you change nothing.
    worktrees, ignored folders, which CLIs are installed and signed in, and Azure DevOps organizations named
    in the repository. Every brief carries it, so no agent rediscovers it. Then seed the board the auditors
    share: `python <skill_root>/scripts/board.py --board <scratch>/audit/board.jsonl seed --from <scratch>/audit/context.json`.
-3. **Start one auditor per check, in parallel** (agent type `inspector:auditor`; where the host has none,
+3. **Start one auditor per check, in parallel** (agent type `auditor:auditor`; where the host has none,
    give the agent file's text as the prompt, and with no sub-agents at all run the checks yourself in order,
    to the same files). Each brief, in this shape:
    ```
@@ -61,7 +61,7 @@ systems where it happened. You report; you change nothing.
    report, and never read its result as "nothing found". In `context.json`, `uncommitted`/`untracked` of `null`
    (`status_ok: false`) mean git could not give a status: unknown, not clean. `board.py` exits 3 and warns on
    stderr when a board line is damaged: its facts may be missing; look at the lines before relying on it.
-4. **Verify.** When every rows file exists, start `inspector:audit-verifier` agents in parallel, at most 12
+4. **Verify.** When every rows file exists, start `auditor:audit-verifier` agents in parallel, at most 12
    rows each, yes and no rows first, with a budget of 2 calls per row. Each writes
    `<scratch>/audit/verdicts-<k>.json`. Their brief names the board with "read it only after you have your
    own answer for a row": a verifier that reads the auditors' facts first copies them instead of checking.

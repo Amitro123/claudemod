@@ -14,9 +14,7 @@ from pathlib import Path
 import pytest
 
 SCRIPTS = Path(__file__).parent.parent / "skills" / "audit" / "scripts"
-INSPECT = Path(__file__).parent.parent / "skills" / "inspect" / "scripts"
 sys.path.insert(0, str(SCRIPTS))
-sys.path.insert(0, str(INSPECT))
 
 import board as B  # noqa: E402
 import context as C  # noqa: E402

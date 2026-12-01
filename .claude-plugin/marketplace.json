@@ -44,7 +44,12 @@
     {
       "name": "inspector",
       "source": "./plugins/inspector",
-      "description": "A bug detective: reads what the project promises, traces every fix PR back to the change that broke it, classifies the bugs and writes a case file of what still needs fixing; and an independent read-only audit of deployments, commits and secrets against the record that authorizes them"
+      "description": "A bug detective: reads what the project promises, traces every fix PR back to the change that broke it, classifies the bugs and writes a case file of what still needs fixing"
+    },
+    {
+      "name": "auditor",
+      "source": "./plugins/auditor",
+      "description": "An independent read-only audit of what was done: deployments, commits, PRs, branches and secrets in the repository, each matched to the record that authorizes it, with evidence from systems of record and a second source behind every yes and no"
     },
     {
       "name": "retro",

@@ -1,7 +1,7 @@
 # The brief contract
 
 A brief the main agent gives a sub-agent, written so `agents.py` can measure the run against it. Any skill that
-starts sub-agents (the inspector's audit, a distilled skill) uses this shape. It works on any host: where the
+starts sub-agents (the auditor's audit, a distilled skill) uses this shape. It works on any host: where the
 sub-agent's transcript is readable (Claude Code: `<session>/subagents/agent-<id>.jsonl`) the audit measures it,
 and where it is not (Cursor, a host that keeps no transcript), the report file below is what the audit reads.
 
