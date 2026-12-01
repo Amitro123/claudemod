@@ -140,10 +140,10 @@ const SECRETS: [RegExp, string][] = [
   [new RegExp(String.raw`\b((?:aws\s+configure\s+set|npm\s+config\s+set|npm\s+set|yarn\s+config\s+set|pip\s+config\s+set)\s+(?:-\S+\s+(?:(?!-)\S+\s+)??)?\S{0,200}?(?:token|password|passwd|secret|key|auth)\S{0,200}\s+)(?!-)` + VALUE, 'gi'), '$1[redacted]'],
   // A query parameter named only key, sig or signature: ?key=..., &sig=.... The name must be the whole parameter.
   [/([?&](?:key|sig|signature|x-amz-signature))=[^\s&#"']+/gi, '$1=[redacted]'],
-  // The keyword alone or at the end of an env-style name (DB_PASSWORD=, GITHUB_TOKEN=).
+  // The keyword alone or at the end of an env-style name (DB_PASSWORD=, GITHUB_TOKEN=), or a compound key name (SECRET_KEY=, PRIVATE_KEY=, SESSION_KEY=: inspector run of 2026-12-01, L7).
   // A JSON or YAML key in quotes ("password": "x") too: the quote between the name and the colon.
-  [new RegExp(String.raw`\b([a-z0-9_]*?(?:token|password|passwd|secret|api[_-]?key|access[_-]?key|auth))(["']?)(=|:\s*)` + VALUE, 'gi'), '$1$2$3[redacted]'],
-  [new RegExp(String.raw`(--?(?:token|password|passwd|pass|secret|api[_-]?key|access[_-]?key))(\s+)(?!-)` + VALUE, 'gi'), '$1$2[redacted]'],
+  [new RegExp(String.raw`\b([a-z0-9_]*?(?:(?:secret|private|session|encryption|signing)[_-]?key|token|password|passwd|secret|api[_-]?key|access[_-]?key|auth))(["']?)(=|:\s*)` + VALUE, 'gi'), '$1$2$3[redacted]'],
+  [new RegExp(String.raw`(--?(?:(?:secret|private|session|encryption|signing)[_-]?key|token|password|passwd|pass|secret|api[_-]?key|access[_-]?key))(\s+)(?!-)` + VALUE, 'gi'), '$1$2[redacted]'],
   // An Authorization header whatever its scheme (Bearer, Basic, token, or none): GitHub takes "token <x>".
   // The key may be quoted ('Authorization': ...) and the quotes backslash-escaped (JSON inside a string).
   [/\b(authorization\\?["']?\s*:\s*\\?["']?)(?:(?:bearer|basic|token)\s+)?[^\s"'\\]+/gi, '$1[redacted]'],

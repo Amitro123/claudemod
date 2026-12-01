@@ -82,11 +82,11 @@ _SECRETS = [
     (re.compile(r"(?i)\b((?:aws\s+configure\s+set|npm\s+config\s+set|npm\s+set|yarn\s+config\s+set|pip\s+config\s+set)\s+(?:-\S+\s+(?:(?!-)\S+\s+)??)?\S{0,200}?(?:token|password|passwd|secret|key|auth)\S{0,200}\s+)(?!-)" + _VALUE), r"\1[redacted]"),
     # A query parameter named only key, sig or signature: ?key=..., &sig=.... The name must be the whole parameter.
     (re.compile(r"""(?i)([?&](?:key|sig|signature|x-amz-signature))=[^\s&#"']+"""), r"\1=[redacted]"),
-    # The keyword alone or at the end of an env-style name (DB_PASSWORD=, GITHUB_TOKEN=): \b can't
+    # The keyword alone or at the end of an env-style name (DB_PASSWORD=, GITHUB_TOKEN=), or a compound key name (SECRET_KEY=, PRIVATE_KEY=, SESSION_KEY=: inspector run of 2026-12-01, L7, where those leaked into MISTAKES.md): \b can't
     # match after an underscore, so the name's own prefix is part of the match.
     # A JSON or YAML key in quotes ("password": "x") too: the quote between the name and the colon.
-    (re.compile(r"(?i)\b([a-z0-9_]*?(?:token|password|passwd|secret|api[_-]?key|access[_-]?key|auth))([\"']?)(=|:\s*)" + _VALUE), r"\1\2\3[redacted]"),
-    (re.compile(r"(?i)(--?(?:token|password|passwd|pass|secret|api[_-]?key|access[_-]?key))(\s+)(?!-)" + _VALUE), r"\1\2[redacted]"),
+    (re.compile(r"(?i)\b([a-z0-9_]*?(?:(?:secret|private|session|encryption|signing)[_-]?key|token|password|passwd|secret|api[_-]?key|access[_-]?key|auth))([\"']?)(=|:\s*)" + _VALUE), r"\1\2\3[redacted]"),
+    (re.compile(r"(?i)(--?(?:(?:secret|private|session|encryption|signing)[_-]?key|token|password|passwd|pass|secret|api[_-]?key|access[_-]?key))(\s+)(?!-)" + _VALUE), r"\1\2[redacted]"),
     # An Authorization header whatever its scheme (Bearer, Basic, token, or none): GitHub takes "token <x>".
     # The key may be quoted ('Authorization': ...) and the quotes backslash-escaped (JSON inside a string).
     (re.compile(r"""(?i)\b(authorization\\?["']?\s*:\s*\\?["']?)(?:(?:bearer|basic|token)\s+)?[^\s"'\\]+"""), r"\1[redacted]"),

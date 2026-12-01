@@ -213,6 +213,46 @@ export default {
     [
       "curl -u \"alice\":\"abcd1234efgh\" https://x",
       "abcd1234efgh"
+    ],
+    [
+      "export SECRET_KEY=django-insecure-abc123xyz",
+      "django-insecure-abc123xyz"
+    ],
+    [
+      "ran PRIVATE_KEY=pk_live_9f8e7d6c5b then",
+      "pk_live_9f8e7d6c5b"
+    ],
+    [
+      "STRIPE_SECRET_KEY=sk_test_51Habcdefgh npm start",
+      "sk_test_51Habcdefgh"
+    ],
+    [
+      "SESSION_KEY=s3ss10nv4lue ./run",
+      "s3ss10nv4lue"
+    ],
+    [
+      "ENCRYPTION_KEY=0123456789abcdef make",
+      "0123456789abcdef"
+    ],
+    [
+      "SIGNING_KEY=sig-v4lue-123 deploy",
+      "sig-v4lue-123"
+    ],
+    [
+      "{\"secret_key\": \"jsonv4lue99\"}",
+      "jsonv4lue99"
+    ],
+    [
+      "app.secret_key=lowerv4lue7",
+      "lowerv4lue7"
+    ],
+    [
+      "deploy --secret-key flagv4lue1 now",
+      "flagv4lue1"
+    ],
+    [
+      "sign --private-key pkflag9v4l now",
+      "pkflag9v4l"
     ]
   ],
   "keep": [
@@ -229,7 +269,10 @@ export default {
     "set key=value pairs",
     "curl https://x?keyword=abc",
     "git show 3f2a9c1",
-    "curl -u alice"
+    "curl -u alice",
+    "PRIMARY_KEY=id SORT_KEY=createdAt",
+    "CACHE_KEY=users:all",
+    "git push origin feature/secret-keys"
   ],
   "after": [
     [
