@@ -119,11 +119,46 @@ def scan_records(f) -> tuple[list[dict], list[tuple[int, str]]]:
         except json.JSONDecodeError:
             damaged.append((n, "not valid JSON"))
             continue
-        if isinstance(r, dict):
-            out.append(r)
-        else:
+        if not isinstance(r, dict):
             damaged.append((n, f"a JSON {type(r).__name__}, not an object"))
+            continue
+        why = record_problem(r)
+        if why:
+            damaged.append((n, why))
+        else:
+            out.append(r)
     return out, damaged
+
+
+# The fields every reader indexes, per record type. A record missing one (a writer that died between fields, a
+# hand edit) is damaged like an unparseable line: skipped by every reader and reported, never a KeyError.
+SCHEMA: dict[str, dict[str, tuple[type, ...]]] = {
+    "fact": {"id": (int,), "key": (str,), "value": (str,), "by": (str,), "evidence": (str,), "level": (str,), "ts": (str,)},
+    "confirm": {"id": (int,), "fact": (int,), "key": (str,), "value": (str,), "by": (str,), "level": (str,), "ts": (str,)},
+    "read": {"by": (str,), "pattern": (str,), "keys": (list,), "ts": (str,)},
+}
+OPTIONAL: dict[str, dict[str, tuple[type, ...]]] = {
+    "fact": {"supersedes": (int, type(None)), "resolution": (str,), "recorded": (str,), "similar_keys": (list,)},
+    "confirm": {"resolution": (str,), "recorded": (str,)},
+    "read": {"max_age": (int, float)},
+}
+
+
+def record_problem(r: dict) -> str | None:
+    """Why a JSON object is not a usable board record, or None."""
+    t = r.get("type")
+    if t not in SCHEMA:
+        return f"unknown record type {t!r}"
+    for name, types in SCHEMA[t].items():
+        v = r.get(name)
+        if name not in r:
+            return f"{t} record without {name!r}"
+        if not isinstance(v, types) or (int in types and isinstance(v, bool)):
+            return f"{t} record: {name!r} is a {type(v).__name__}"
+    for name, types in OPTIONAL[t].items():
+        if name in r and (not isinstance(r[name], types) or isinstance(r[name], bool)):
+            return f"{t} record: {name!r} is a {type(r[name]).__name__}"
+    return None
 
 
 def records(f) -> list[dict]:

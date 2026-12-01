@@ -16,8 +16,15 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      # Pinned like mods.yml: test_plugin_package.py validates the installed package, and fails (not skips) here.
+      - run: npm i -g @anthropic-ai/claude-code@2.1.312
       - run: pip install pytest
       - run: python -m pytest plugins/inspector/tests -q
+        env:
+          INSPECTOR_REQUIRE_PLUGIN_VALIDATE: '1'
       - run: python -m pytest plugins/retro/tests -q
 
   # The inspector parses git's output, so its tests must not depend on the caller's colour settings (review F4: with

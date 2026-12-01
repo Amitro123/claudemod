@@ -81,6 +81,16 @@ def classify(path: str, line: str, value: str) -> str:
     return "likely-real"
 
 
+def domain_allowed(dom: str, allow: tuple[str, ...]) -> bool:
+    """Exact domain or a subdomain of it (DNS-label boundary): `evil-example.com` is not `example.com`."""
+    dom = dom.lower().rstrip(".")
+    for a in allow:
+        a = a.lower().strip().lstrip("@.").rstrip(".")
+        if a and (dom == a or dom.endswith("." + a)):
+            return True
+    return False
+
+
 def scan_text(path: str, where: str, text: str, secrets: dict[str, str], allow: tuple[str, ...], out: list, line_no=None):
     ext = Path(path).suffix.lower()
     ts_run = 0
@@ -90,7 +100,7 @@ def scan_text(path: str, where: str, text: str, secrets: dict[str, str], allow: 
         n = line_no[i - 1] if line_no else i
         for m in EMAIL.finditer(ln):
             dom = m.group(1).lower()
-            if dom.endswith(allow):
+            if domain_allowed(dom, allow):
                 continue
             out.append({"kind": "email", "path": path, "line": n, "where": where, "class": classify(path, ln, m.group(0)),
                         "detail": f"domain={dom}"})
@@ -336,7 +346,7 @@ def main(argv=None) -> int:
             print(f"warning: ${name} is shorter than 8 characters; not searched (too many false matches)", file=sys.stderr)
         else:
             secrets[name] = v
-    allow = SAFE_DOMAINS + tuple(d.lower() for d in a.allow_domain)
+    allow = SAFE_DOMAINS + tuple(d.strip().lower().lstrip("@.") for d in a.allow_domain)
     repo = Path(a.repo)
     out: list[dict] = []
     gaps: list[dict] = []

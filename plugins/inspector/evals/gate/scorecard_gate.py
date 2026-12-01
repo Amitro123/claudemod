@@ -8,7 +8,8 @@
 `--history` reads a JSONL history file and checks the last row.
 
 Reads thresholds from thresholds.json (default: next to this script). A threshold set to null is
-skipped. A configured (non-null) threshold whose metric is missing from the row is a FAIL by
+skipped, unless thresholds.json lists it under "required": then it FAILs (a release gate that does not
+bound that metric is not one); --allow-unset downgrades that to a WARNING. A configured (non-null) threshold whose metric is missing from the row is a FAIL by
 default; pass --allow-missing to downgrade those to a WARNING (the gate still reports them and
 never prints 'All thresholds passed' when warnings are present).
 Exit 0 when all thresholds pass, 1 when at least one is breached or missing, 2 on invalid input.
@@ -34,8 +35,9 @@ def load_json(path: str):
         sys.exit(2)
 
 
-def check(row: dict, thresholds: dict, *, allow_missing: bool = False) -> list[dict]:
+def check(row: dict, thresholds: dict, *, allow_missing: bool = False, allow_unset: bool = False) -> list[dict]:
     t = thresholds.get("thresholds", thresholds)
+    required = set(thresholds.get("required") or [])
     results = []
 
     def number(v) -> bool:
@@ -49,7 +51,14 @@ def check(row: dict, thresholds: dict, *, allow_missing: bool = False) -> list[d
                             "detail": f"invalid threshold {threshold!r}: not a finite number"})
             return
         if threshold is None:
-            results.append({"name": name, "status": "skipped", "actual": actual, "threshold": threshold})
+            if name in required:
+                # A required gate with no number is not a pass: the release would be unbounded on this metric.
+                results.append({"name": name, "status": "WARNING" if allow_unset else "FAIL", "actual": actual,
+                                "threshold": threshold,
+                                "detail": "required threshold not set" + (" (--allow-unset)" if allow_unset else
+                                                                          "; set it in thresholds.json")})
+            else:
+                results.append({"name": name, "status": "skipped", "actual": actual, "threshold": threshold})
             return
         if actual is None:
             if allow_missing:
@@ -102,7 +111,7 @@ def report(results: list[dict], status_label: str) -> str:
     if failed:
         lines.append(f"{len(failed)} threshold(s) breached.")
     elif warned:
-        lines.append(f"{len(warned)} threshold(s) could not be checked (missing data).")
+        lines.append(f"{len(warned)} threshold(s) could not be checked (missing data or a required threshold unset).")
     else:
         lines.append("All thresholds passed.")
     return "\n".join(lines)
@@ -116,6 +125,8 @@ def main(argv=None) -> int:
     ap.add_argument("--thresholds", default=DEFAULT_THRESHOLDS, help="path to thresholds.json")
     ap.add_argument("--allow-missing", action="store_true",
                     help="downgrade missing-data failures to warnings instead of failing the gate")
+    ap.add_argument("--allow-unset", action="store_true",
+                    help="downgrade a required threshold that is still null to a warning (explain it in the PR)")
     a = ap.parse_args(argv)
 
     thr = load_json(a.thresholds)
@@ -141,7 +152,7 @@ def main(argv=None) -> int:
         row = lines[-1]
 
     status_label = thr.get("status", "unknown")
-    results = check(row, thr, allow_missing=a.allow_missing)
+    results = check(row, thr, allow_missing=a.allow_missing, allow_unset=a.allow_unset)
     print(report(results, status_label))
 
     return 1 if any(r["status"] == "FAIL" for r in results) else 0

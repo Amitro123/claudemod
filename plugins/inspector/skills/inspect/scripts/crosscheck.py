@@ -69,7 +69,56 @@ def same_unit(a: str, b: str) -> bool:
                           (x.startswith(y) or y.startswith(x)))
 
 
+class EvidenceShapeError(ValueError):
+    """Saved evidence that parses but lacks a field the cross-check reads."""
+
+
+def _need(cond: bool, where: str, what: str) -> None:
+    if not cond:
+        raise EvidenceShapeError(f"{where}: {what}")
+
+
+def _check_blame_and_copies(x: dict, where: str) -> None:
+    ib = x.get("introduced_by", [])
+    _need(isinstance(ib, list), where, "introduced_by is not a list")
+    for k, e in enumerate(ib):
+        _need(isinstance(e, dict) and isinstance(e.get("unit"), str), f"{where}.introduced_by[{k}]", "needs a string unit")
+    lb = x.get("left_behind", [])
+    _need(isinstance(lb, list), where, "left_behind is not a list")
+    for k, e in enumerate(lb):
+        w = f"{where}.left_behind[{k}]"
+        _need(isinstance(e, dict), w, "is not an object")
+        _need(isinstance(e.get("line"), str), w, "needs a string line")
+        _need(isinstance(e.get("at"), list) and all(isinstance(h, str) for h in e["at"]), w, "needs at: a list of strings")
+
+
+def check_evidence_shape(evidence: dict) -> None:
+    """Every field crosscheck() indexes, checked up front: damaged or hand-edited evidence is refused with the
+    place it is wrong, never a KeyError halfway through the verification phase."""
+    _need(isinstance(evidence, dict) and isinstance(evidence.get("timeline"), list), "evidence", "needs a timeline array")
+    for i, u in enumerate(evidence["timeline"]):
+        w = f"timeline[{i}]"
+        _need(isinstance(u, dict), w, "is not an object")
+        _need(isinstance(u.get("unit"), str) and u["unit"], w, "needs a non-empty string unit")
+        _need(isinstance(u.get("commits", []), list), w, "commits is not a list")
+        _check_blame_and_copies(u, w)
+        for j, c in enumerate(u.get("commits", [])):
+            cw = f"{w}.commits[{j}]"
+            _need(isinstance(c, dict), cw, "is not an object")
+            _need(isinstance(c.get("sha"), str) and re.fullmatch(r"[0-9a-fA-F]{7,40}", c["sha"]), cw, "needs a hex sha")
+            _check_blame_and_copies(c, cw)
+    lb = evidence.get("left_behind", [])
+    _need(isinstance(lb, list), "evidence", "left_behind is not a list")
+    for k, x in enumerate(lb):
+        w = f"left_behind[{k}]"
+        _need(isinstance(x, dict) and isinstance(x.get("unit"), str), w, "needs a string unit")
+        _need(isinstance(x.get("line"), str), w, "needs a string line")
+        _need(isinstance(x.get("at"), list) and all(isinstance(h, str) for h in x["at"]), w, "needs at: a list of strings")
+        _need(isinstance(x.get("commit", ""), str), w, "commit is not a string")
+
+
 def crosscheck(evidence: dict, cards: list[dict]) -> dict:
+    check_evidence_shape(evidence)
     by_unit = {u["unit"]: u for u in evidence["timeline"]}
     out_cards, decided, worked = [], set(), set()
     for c in cards:
@@ -201,7 +250,11 @@ def main(argv=None) -> int:
     except (OSError, ValueError, RuntimeError) as e:
         print(f"crosscheck.py: {e}", file=sys.stderr)
         return 1
-    r = crosscheck(ev, cards)
+    try:
+        r = crosscheck(ev, cards)
+    except EvidenceShapeError as e:
+        print(f"crosscheck.py: invalid evidence ({e}); nothing was cross-checked. Collect again.", file=sys.stderr)
+        return 2
     r["unreadable_cards"] = bad
     failed = False          # a failed save still prints the report: it is the only copy
     if a.json:

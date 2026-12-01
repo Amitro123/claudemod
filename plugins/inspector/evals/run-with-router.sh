@@ -22,8 +22,21 @@ for v in solo both; do
   else echo "plugins: [../../inspector, ../../model-router]" >> "$d/case.yaml"; fi
 done
 cd "$W"
+rc=0
 claude plugin eval . --case 'bt-*' --runs "$RUNS" -j "$JOBS" --max-cost-usd "$MAX_COST" --ablation none \
-  --scaffold --no-publish --trust-plugin --json out.json --allow-tools Bash Write Agent > log.txt 2>&1 || true
+  --scaffold --no-publish --trust-plugin --json out.json --allow-tools Bash Write Agent > log.txt 2>&1 || rc=$?
+failed=0
+if [ "$rc" -ne 0 ]; then
+  echo "evaluator exited $rc; log: $W/log.txt" >&2
+  tail -n 20 log.txt >&2 || true
+  failed=1
+fi
+# Both arms of the comparison, every run, scored and graded; otherwise the comparison is not printed as one.
+python3 "$HERE/evals/check_eval_output.py" --json out.json --case bt-solo --case bt-both --arms with --runs "$RUNS" || failed=1
+if [ "$failed" -ne 0 ]; then
+  echo "FAILED: the router comparison is incomplete; nothing compared. Folder: $W" >&2
+  exit 1
+fi
 python3 - out.json <<'PYEOF'
 import json, sys
 r = json.load(open(sys.argv[1]))

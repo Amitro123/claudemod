@@ -21,6 +21,8 @@ python -m pytest plugins/inspector/tests -q        # deterministic tests, no mod
 
   CI checks out the full history for it (`fetch-depth: 0`); a shallow clone skips it.
 
+`tests/test_plugin_package.py` runs `claude plugin validate` on the package from pytest when the CLI is on
+PATH; CI sets `INSPECTOR_REQUIRE_PLUGIN_VALIDATE=1`, so there a missing CLI fails instead of skipping.
 The offline wrapper also runs `claude plugin validate`; its exit status is nonzero if either
 validation or pytest fails. A missing Claude CLI is a validation failure, not a successful
 plugin run. You can still run the pytest command above separately.
@@ -46,8 +48,10 @@ claude plugin eval . --runs 2 -j 4 --max-cost-usd 8 --ablation with-without \
 ```
 
 The skill needs git, so the cases grant Bash. The eval runs Bash only inside a sandbox: on Linux,
-`apt install bubblewrap socat` first. A full run (5 cases × 2 arms × 2 runs) took 3 minutes and
-cost $2.28.
+`apt install bubblewrap socat` first. A full run is 6 cases × 2 arms × 2 runs = 24 runs. The last
+measured run covered 5 of the 6 cases (5 × 2 × 2 = 20 runs, before backtest-01 was added) and took 3 minutes
+and cost $2.28; budget more for all six, since backtest-01 is the largest case. Re-measure and update this line
+after the next full run. `tests/test_eval_runners.py` holds the case count here to what `run-all.sh` discovers.
 
 The prompts don't name the skill: it has to trigger on its own (`skill-fired`), and the arm without
 the plugin gets a question it can answer, not a request for a skill it doesn't have.
