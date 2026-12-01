@@ -130,6 +130,51 @@ const UI_LINE = /<\/[A-Za-z>]|\/>|^\s*<[A-Za-z][\w.:-]*(\s|>|$)|\bclassName\s*=|
 export const touchesUi = (changed: readonly Changed[], lines?: Readonly<Record<string, readonly string[]>>) =>
   changed.some(c => UI_DIR.test(c.path) || UI_EXT.test(c.path) || (JSX_EXT.test(c.path) && (!lines || (lines[c.path] ?? []).some(l => UI_LINE.test(l)))))
 
+// Bytes as UTF-8 text. Written out because a hooks module can't count on TextDecoder; a malformed byte is U+FFFD.
+function utf8(bytes: readonly number[]): string {
+  let out = ''
+  for (let i = 0; i < bytes.length;) {
+    const b = bytes[i]!
+    const n = b < 0x80 ? 1 : b >> 5 === 6 ? 2 : b >> 4 === 14 ? 3 : b >> 3 === 30 ? 4 : 0
+    if (!n || i + n > bytes.length || bytes.slice(i + 1, i + n).some(x => x >> 6 !== 2)) {
+      out += '�'
+      i++
+      continue
+    }
+    let cp = n === 1 ? b : b & (0xff >> (n + 1))
+    for (let k = 1; k < n; k++) cp = (cp << 6) | (bytes[i + k]! & 0x3f)
+    out += String.fromCodePoint(cp)
+    i += n
+  }
+  return out
+}
+
+const C_ESCAPES: Record<string, string> = { a: '\x07', b: '\b', t: '\t', n: '\n', v: '\v', f: '\f', r: '\r', '"': '"', '\\': '\\' }
+
+// A file name from a `---` or `+++` line, as git prints it: `a/x`, with a tab after it when the name holds a
+// space; or C-quoted, `"a/quo\"te"`, `"a/\327\247.tsx"`, when it holds a byte over 0x7f (core.quotepath), a quote,
+// a backslash or a control character. Back to the raw name `--name-status -z` gives, without its a/ or b/.
+// (Inspector run on plugins/factory, 2026-12-01, L1: every such name missed, so a JSX file named with a space or in
+// Hebrew counted as logic, and the UI reviewers were not routed.)
+export function gitName(field: string): string {
+  let s = field.replace(/\t$/, '')
+  if (s.length >= 2 && s.startsWith('"') && s.endsWith('"')) {
+    let out = ''
+    let bytes: number[] = []
+    for (const m of s.slice(1, -1).matchAll(/\\([0-7]{3}|[\s\S])|[^\\]+/g)) {
+      if (m[1] && /^[0-7]{3}$/.test(m[1])) {
+        bytes.push(parseInt(m[1], 8))
+        continue
+      }
+      out += utf8(bytes)
+      bytes = []
+      out += m[1] !== undefined ? (C_ESCAPES[m[1]] ?? m[1]) : m[0]
+    }
+    s = out + utf8(bytes)
+  }
+  return s === '/dev/null' ? s : s.replace(/^[ab]\//, '')
+}
+
 // `git diff -U0` split by file: the added and removed lines of each, under its new name (its old one when deleted).
 export function linesByFile(diff: string): Record<string, string[]> {
   const out: Record<string, string[]> = {}
@@ -139,9 +184,9 @@ export function linesByFile(diff: string): Record<string, string[]> {
     if (l.startsWith('diff --git ')) {
       inHeader = true
       file = oldName = ''
-    } else if (inHeader && l.startsWith('--- ')) oldName = l.slice(4).replace(/^a\//, '').replace(/^"|"$/g, '')
+    } else if (inHeader && l.startsWith('--- ')) oldName = gitName(l.slice(4))
     else if (inHeader && l.startsWith('+++ ')) {
-      const n = l.slice(4).replace(/^b\//, '').replace(/^"|"$/g, '')
+      const n = gitName(l.slice(4))
       file = n === '/dev/null' ? oldName : n
       out[file] ??= []
     } else if (l.startsWith('@@')) inHeader = false
