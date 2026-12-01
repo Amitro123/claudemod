@@ -37,7 +37,8 @@ model, in one request, whether each possible-duplicate pair is the same defect, 
 (0.75) exactly as an exact duplicate is merged: the stronger lead is kept, the other's `where` goes to `merged_from`, its
 different words to `merged_variants`, and the probability to `merged_by` and the log. A pair is never merged across a pair
 the model called different (under 0.5). No key, no network or a bad reply: a warning, and nothing is merged.
-Then the lint_leads checks are printed (they change nothing). Exit 0 ok, 1 not saved (the previous file is kept), 2 invalid input.
+Then the lint_leads checks are printed (they change nothing), with evidence.json's `--path` for rule L11 (a lead
+outside it not marked `out_of_scope`). Exit 0 ok, 1 not saved (the previous file is kept), 2 invalid input.
 """
 from __future__ import annotations
 
@@ -406,6 +407,18 @@ def run_ref(run_dir: str) -> str | None:
     return ref if isinstance(ref, str) and ref else None
 
 
+def run_paths(run_dir: str) -> list[str]:
+    """The collector's --path from `<run>/evidence.json` (a string, a list or null), for lint rule L11: a lead outside them that
+    is not marked `out_of_scope` is warned about. [] when the run was not scoped."""
+    try:
+        with open(os.path.join(run_dir, "evidence.json"), encoding="utf-8-sig") as f:
+            p = json.load(f).get("path")
+    except (OSError, ValueError, AttributeError):
+        return []
+    items = [p] if isinstance(p, str) else p if isinstance(p, list) else []
+    return [x.strip().strip("/") for x in items if isinstance(x, str) and x.strip()]
+
+
 def check_probes(raw: list[dict], run_dir: str, ref: str | None) -> list[int]:
     """Indices of the leads with a saved probe; each faulty one gets `probe_file_problems`. Nothing is dropped or relevelled."""
     saved = []
@@ -529,9 +542,10 @@ def main(argv=None) -> int:
         print(f"labels normalized: {len(relabelled)} (see log)")
     if possible:
         print(f"possible duplicates: {len(possible)} (see log)")
+    paths = run_paths(run_dir)
     for i, s in enumerate(final):
         where = lint_leads.text(s.get("where")) or f"#{i + 1}"
-        for rule, sev, msg in lint_leads.lint(s):
+        for rule, sev, msg in lint_leads.lint(s, paths):
             print(f"{where} | {rule} | {sev} | {msg}")
     return 0
 
