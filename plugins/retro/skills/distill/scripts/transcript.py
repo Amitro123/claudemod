@@ -537,7 +537,14 @@ SESSION_URL_RE = re.compile(r"https://claude\.ai/code/session_[A-Za-z0-9]+")
 # often a JSON line) rather than taking the rest of the line with it.
 PRIVATE_KEY_RE = re.compile(r'-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|(?=(?<!\\)")|\Z)', re.S)
 ADO_PAT_RE = re.compile(r"(?<![A-Za-z0-9])[a-z2-7]{52}(?![A-Za-z0-9])")
-HOME_RE = re.compile(r"(?i)(?<![\w/])([A-Z]:\\Users\\|/Users/|/home/)([^\\/\s'\"`\[]+)")
+# A user name in a home path: Windows (either slash), macOS, Linux, WSL's /mnt/<drive>/Users and its \\wsl$ and
+# \\wsl.localhost hosts. A name may hold up to two spaces when a path separator follows it (`C:/Users/<first> <last>/proj`):
+# bounded, so a home path followed by prose keeps the prose, and the scan stays linear (test_mask_redos.py).
+# Inspector lead L27 (2026-12-01): the space, /mnt/c/Users and the UNC hosts all kept the name.
+_HOME_NAME = r"[^\\/\s'\"`\[]+"
+HOME_RE = re.compile(r"(?i)((?<![\w/])(?:[A-Z]:[\\/]Users[\\/]|/mnt/[a-z]/Users/|/Users/|/home/)"
+                     r"|\\\\wsl(?:\$|\.localhost)\\[^\\\s]+\\home\\)"
+                     r"(" + _HOME_NAME + r"(?: " + _HOME_NAME + r"){1,2}(?=[\\/])|" + _HOME_NAME + r")")
 
 
 def mask_data(obj):
