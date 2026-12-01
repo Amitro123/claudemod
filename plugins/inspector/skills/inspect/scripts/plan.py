@@ -699,7 +699,13 @@ def build(run: str, phase: str = "collect", case_file: str | None = None,
     return files
 
 
+TEMP_RE = re.compile(r"^\.[\w-]+\.[\w.-]+\.tmp-\d+$")
+
+
 def write_all(run: str, files: dict[str, str]) -> None:
+    """Replace plan/'s generated files as a set. Every target is checked first; every new file is written to a
+    temporary one in plan/ and fsynced; only then are they renamed over their targets, each rename atomic. An error
+    before the renames (a full disk, a refused link) leaves the old plan whole, and no reader sees a truncated file."""
     root = os.path.realpath(run)
     d = os.path.join(run, "plan")
     if os.path.islink(d):
@@ -707,15 +713,33 @@ def write_all(run: str, files: dict[str, str]) -> None:
     os.makedirs(d, exist_ok=True)
     if not os.path.realpath(d).startswith(root + os.sep):
         raise Invalid("plan/ resolves outside the run folder")
-    for name, text in files.items():
+    for name in files:
         target = os.path.join(d, name)
         if os.path.islink(target) or os.path.dirname(os.path.realpath(target)) != os.path.realpath(d):
             raise Invalid(f"{name}: refusing to write through a link or outside plan/")
-        # A file already as planned keeps its time: --status reads a verdict older than its chunk as stale.
-        if os.path.isfile(target) and file_bytes(target) == text.encode("utf-8"):
-            continue
-        with open(target, "w", encoding="utf-8", newline="\n") as f:
-            f.write(text)
+    for name in os.listdir(d):                      # what an earlier crash left behind
+        if TEMP_RE.match(name) and not os.path.islink(os.path.join(d, name)):
+            os.remove(os.path.join(d, name))
+    staged: list[tuple[str, str]] = []
+    try:
+        for name, text in files.items():
+            target = os.path.join(d, name)
+            # A file already as planned keeps its time: --status reads a verdict older than its chunk as stale.
+            if os.path.isfile(target) and file_bytes(target) == text.encode("utf-8"):
+                continue
+            tmp = os.path.join(d, f".{name}.tmp-{os.getpid()}")
+            staged.append((tmp, target))
+            with open(tmp, "w", encoding="utf-8", newline="\n") as f:
+                f.write(text)
+                f.flush()
+                os.fsync(f.fileno())
+        for tmp, target in staged:
+            os.replace(tmp, target)
+        staged = []
+    finally:
+        for tmp, _ in staged:                       # a failure before or during the renames: no temporary file stays
+            if os.path.exists(tmp):
+                os.remove(tmp)
     for name in os.listdir(d):
         target = os.path.join(d, name)
         if name not in files and GENERATED_RE.match(name) and os.path.isfile(target) and not os.path.islink(target):

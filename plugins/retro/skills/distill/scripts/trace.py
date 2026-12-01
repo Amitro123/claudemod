@@ -56,6 +56,43 @@ def refused(c: T.Call) -> bool:
     return bool(BLOCK_RE.search(head))
 
 
+# A command's own output showing that it failed, for a call whose exit status said it did not (`pytest | tail` exits 0
+# whatever pytest printed). Anchored at a line start so source text that merely mentions a traceback is not a hit;
+# applied to a shell tool's result only, never to a Read or Grep of a file. Shapes seen in real output: pytest's summary
+# and short-summary lines and its `E   XError` line, a Python traceback and its last line, npm, go test, tsc.
+SHELL_TOOLS = ("Bash", "Shell", "PowerShell", "run_terminal_cmd")
+OUTPUT_FAIL_RE = re.compile(
+    r"^(?:Traceback \(most recent call last\):|FAILED \S+|ERROR \S+::|E {2,}[\w.]*(?:Error|Exception)\b|"
+    r"[A-Z][\w.]*(?:Error|Exception): |npm ERR!|--- FAIL: |.*\berror TS\d+:|[=_ ]*[1-9]\d* (?:failed|errors?)\b)", re.M)
+
+
+def output_failure(c: T.Call) -> str:
+    """The lines of a shell call's result that show a failure, when its exit status did not. Empty if none."""
+    if c.tool not in SHELL_TOOLS or c.ok is not True or not c.result:
+        return ""
+    hits = [ln.strip() for ln in c.result.splitlines() if OUTPUT_FAIL_RE.match(ln)]
+    if len(hits) > 3:
+        hits = hits[:2] + hits[-1:]       # the first two and the summary line, which comes last
+    return " / ".join(h[:160] for h in hits)[:400]
+
+
+# A look at something is not an attempt at it: `sed -n 1,40p a.py` twelve times is reading twelve ranges.
+READ_ONLY = {"sed", "grep", "rg", "cat", "head", "tail", "ls", "find", "wc", "less", "file", "stat", "diff", "tree", "echo", "pwd"}
+READ_ONLY_GIT = {"diff", "log", "show", "status", "blame", "ls-files", "ls-tree", "rev-parse", "grep", "branch", "remote", "config", "cat-file"}
+
+
+def reading(call: T.Call) -> bool:
+    if call.tool not in SHELL_TOOLS:
+        return False
+    toks = norm(str(call.input.get("command", ""))).split()
+    if not toks:
+        return False
+    if toks[0] == "git":
+        rest = [t for t in toks[1:] if not t.startswith("-") and t != "-C"]
+        return bool(rest) and rest[0] in READ_ONLY_GIT
+    return toks[0] in READ_ONLY
+
+
 def norm(cmd: str) -> str:
     c = " ".join(cmd.split())
     c = re.sub(r"^cd \S+ (&&|;) ", "", c)
@@ -87,6 +124,16 @@ def digest(sess: T.Session, steps: int = 80) -> dict:
         failures.append({"step": i + 1, "tool": c.tool, "call": c.brief(), "error": first_line(c.result),
                          "next": nxt.brief() if nxt else None, "next_ok": nxt.ok if nxt else None,
                          "same_kind_next": bool(nxt and key(nxt) == key(c))})
+    shown = 0
+    for i, c in enumerate(calls):
+        said_failed = output_failure(c)
+        if said_failed:
+            shown += 1
+            nxt = calls[i + 1] if i + 1 < len(calls) else None
+            failures.append({"step": i + 1, "tool": c.tool, "call": c.brief(), "error": said_failed, "kind": "output",
+                             "next": nxt.brief() if nxt else None, "next_ok": nxt.ok if nxt else None,
+                             "same_kind_next": bool(nxt and key(nxt) == key(c))})
+    failures.sort(key=lambda f: f["step"])
     if sess.format == "text":
         for i, c in enumerate(calls):
             hits = [s.strip() for s in re.split(r"(?<=[.!?])\s+|\n", c.result) if T.PROBLEM_RE.search(s)]
@@ -95,7 +142,7 @@ def digest(sess: T.Session, steps: int = 80) -> dict:
                 failures.append({"step": i + 1, "tool": c.tool, "call": c.brief(), "error": " / ".join(hits)[:400],
                                  "next": nxt.brief() if nxt else None, "next_ok": None, "same_kind_next": False})
     exact = Counter((c.tool, norm(c.brief(400))) for c in calls)
-    kinds = Counter(key(c) for c in calls)
+    kinds = Counter(key(c) for c in calls if not reading(c))
     repeats = [{"what": k, "times": n} for k, n in kinds.most_common() if n >= 3]
     loops = [{"call": f"{t}: {b}", "times": n} for (t, b), n in exact.items() if n >= 2]
     blocked = [{"step": i + 1, "call": c.brief(), "said": said(c)}
@@ -127,9 +174,9 @@ def digest(sess: T.Session, steps: int = 80) -> dict:
         # exact: counted from the transcript; approx: read from wording or from a transcript without paired results
         "labels": {"calls": "approx" if text_run else "exact", "failed": "approx" if text_run else "exact",
                    "prompts": "approx" if text_run else "exact", "tried_3_plus": "approx", "same_call_repeats": "exact",
-                   "blocked": "approx", "minutes": "exact"},
+                   "blocked": "approx", "minutes": "exact", "output_failures": "approx"},
         "transcript": sess.path, "format": sess.format, "notes": sess.notes,
-        "stats": {"calls": len(calls), "errors": len(errors), "prompts": len(sess.prompts),
+        "stats": {"calls": len(calls), "errors": len(errors), "output_failures": shown, "prompts": len(sess.prompts),
                   "seconds": T.seconds_between(sess.start, sess.end), "by_tool": dict(by_tool.most_common())},
         "task": task,
         "followups": sess.prompts[1:],
@@ -154,7 +201,9 @@ def render(d: dict) -> str:
     s = d["stats"]
     lb = d["labels"]
     out = [f"# Trace digest: {Path(d['transcript']).name}", "", d["provenance"], coverage_line(d["coverage"]), "",
-           f"format {d['format']}; {s['calls']} calls ({lb['calls']}), {s['errors']} failed ({lb['failed']}); "
+           f"format {d['format']}; {s['calls']} calls ({lb['calls']}), {s['errors']} failed ({lb['failed']})"
+           + (f", {s['output_failures']} whose output shows a failure ({lb['output_failures']}: the call exited 0)" if s["output_failures"] else "")
+           + f"; "
            f"{s['prompts']} user prompts ({lb['prompts']})"
            + (f"; {s['seconds'] / 60:.0f} min" if s.get("seconds") else "")
            + "; by tool: " + ", ".join(f"{k} {v}" for k, v in s["by_tool"].items())]
@@ -171,9 +220,11 @@ def render(d: dict) -> str:
     if d["steps_omitted"]:
         out.append(f"... {d['steps_omitted']} more steps (--steps to raise)")
     out += ["", "## Failures and what came next", ""]
-    out += [f"- step {f['step']} [{f['tool']}] {f['call']}\n  error: {f['error'] or '(no text)'}\n  next: {f['next'] or '(end)'}"
+    out += [f"- step {f['step']} [{f['tool']}] {f['call']}"
+            + ("\n  output shows a failure (approx; the call exited 0)" if f.get("kind") == "output" else "")
+            + f"\n  error: {f['error'] or '(no text)'}\n  next: {f['next'] or '(end)'}"
             + (f" ({mark(f['next_ok'])})" if f["next"] else "") for f in d["failures"]] or ["(none)"]
-    out += ["", "## Tried 3+ times (same tool and first words; approx)", ""]
+    out += ["", "## Tried 3+ times (same tool and first words; approx)", "", "(reading commands such as sed, grep, cat and git diff are not counted: a new range or file is not a retry)", ""]
     out += [f"- {r['what']}: {r['times']}" for r in d["repeats"]] or ["(none)"]
     if d["exact_repeats"]:
         out += ["", "## The exact same call more than once (exact)", ""] + [f"- {r['call']}: {r['times']}" for r in d["exact_repeats"]]

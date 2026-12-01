@@ -57,13 +57,18 @@ systems where it happened. You report; you change nothing.
    ```
    The secrets check uses `scan.py`: `--ref <remote>/<base>` (published), `--range <remote>/<base>..<branch>`
    for each local branch with commits in the window, and `--worktree --include-ignored` for files on disk.
+   A scan that prints `NOT FULLY SCANNED` (or `"complete": false`) could not read some files: say which in the
+   report, and never read its result as "nothing found". In `context.json`, `uncommitted`/`untracked` of `null`
+   (`status_ok: false`) mean git could not give a status: unknown, not clean. `board.py` exits 3 and warns on
+   stderr when a board line is damaged: its facts may be missing; look at the lines before relying on it.
 4. **Verify.** When every rows file exists, start `inspector:audit-verifier` agents in parallel, at most 12
    rows each, yes and no rows first, with a budget of 2 calls per row. Each writes
    `<scratch>/audit/verdicts-<k>.json`. Their brief names the board with "read it only after you have your
    own answer for a row": a verifier that reads the auditors' facts first copies them instead of checking.
 5. **Build the table.** `python <skill_root>/scripts/table.py <scratch>/audit/rows-*.json --verdicts
    <scratch>/audit/verdicts-*.json --out <scratch>/audit/table.md`. It refuses a row with no evidence, a yes
-   with no approval record, or anything that looks like a secret; fix the rows (or send them back) and run
+   with no approval record, an input element that is not a JSON object, or anything that looks like a secret
+   (any shape the decision model's masker would change); fix the rows (or send them back) and run
    it again. Add `--show-identities` only if the user wants people named; otherwise emails show as ***@domain.
 6. **Close.** Run `context.py` again and compare heads: commits that landed during the audit are reported
    as such. `board.py ... show` lists each `disagreement` (two agents, two values, one key) with both evidence records: settle each with `add ... --resolve "<why>"` before

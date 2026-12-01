@@ -1,0 +1,20 @@
+FF.                                                                      [100%]
+=================================== FAILURES ===================================
+____________________________________ test_a ____________________________________
+
+    def test_a():
+>       assert 1 == 2
+E       assert 1 == 2
+
+test_x.py:2: AssertionError
+____________________________________ test_b ____________________________________
+
+    def test_b():
+>       undefined_name
+E       NameError: name 'undefined_name' is not defined
+
+test_x.py:4: NameError
+=========================== short test summary info ============================
+FAILED test_x.py::test_a - assert 1 == 2
+FAILED test_x.py::test_b - NameError: name 'undefined_name' is not defined
+2 failed, 1 passed in 0.01s

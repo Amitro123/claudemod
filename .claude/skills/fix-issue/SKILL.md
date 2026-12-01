@@ -20,6 +20,15 @@ when_to_use: "The user names an issue to fix or says to start the next one: '×ª×
 - Already fixed? `gh api "repos/<owner>/<name>/pulls?state=closed&per_page=20"` and a probe on `origin/main`. A PR
   that said "Refs #n" fixed it without closing it: tell the user what you checked and ask before you comment and close.
 
+## When the input is a review with several findings, not an issue
+
+Treat each finding as a claim to check, not a fact: reproduce it on main and check the cause the review names against
+the code before editing. Record one of *confirmed*, *premise wrong* or *not reproducible* per finding first. In the
+inspector review of 2026-11 two of eight findings had a wrong premise (a "narrower than the scanner" table that had the
+same list as the scanner; a silent skip the code documented as deliberate), and the fix still had to be made, but a
+different one. Then sweep (step 3) for the whole family, not only the named lines: that sweep found six more probes
+with the same defect. One PR for the related fixes; a finding in another component is its own PR.
+
 ## Procedure
 
 1. **Reproduce on main.** Write your own probe from the failure the issue describes, the smallest one, with fake

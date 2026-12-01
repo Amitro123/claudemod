@@ -25,20 +25,56 @@ import sys
 from pathlib import Path
 
 ALLOWED = ("yes", "no", "unknown")
-SECRET_RES = [re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{30,}|\bgithub_pat_[A-Za-z0-9_]{40,}|\bglpat-[A-Za-z0-9_-]{20,}|"
-                         r"\bxox[baprs]-[A-Za-z0-9-]{10,}|\bAKIA[0-9A-Z]{16}\b|\bsk-[A-Za-z0-9_-]{24,}|"
-                         r"\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}"),
-              re.compile(r"\bBearer\s+[A-Za-z0-9._~+/=-]{16,}"), re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----")]
+# The floor: the token families by shape. The decision model's masker (inspect/scripts/decide.py, loaded below)
+# adds the contextual rules (an `Authorization:` header, `--password X`, `"api_key": "X"`, `?token=X`, an env
+# assignment, a connection string), and the table refuses anything either one would change. test_audit_fail_closed.py
+# holds the two together: every shape the masker changes is a refusal here.
+SECRET_RES = [re.compile(r"(?<![A-Za-z0-9])(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{20,}|"
+                         r"xox[baprs]-[A-Za-z0-9-]{10,}|(?:AKIA|ASIA)[0-9A-Z]{16}|sk-[A-Za-z0-9_-]{20,}|"
+                         r"(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{10,}|npm_[A-Za-z0-9]{30,}|AIza[0-9A-Za-z_-]{35}|"
+                         r"eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]*)"),
+              re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]{16,}"),
+              re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
+              re.compile(r"(?<![A-Za-z0-9])[a-z2-7]{52}(?![A-Za-z0-9])")]   # an Azure DevOps PAT: 52 base32 characters
+
+
+def _load_masker():
+    """decide.mask_secrets, found next to this skill (both live in the inspector plugin). None if it is not there:
+    the floor above still applies, and the loss is said once on stderr."""
+    import importlib.util
+    path = Path(__file__).resolve().parents[2] / "inspect" / "scripts" / "decide.py"
+    try:
+        spec = importlib.util.spec_from_file_location("_inspector_decide", path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod.mask_secrets
+    except Exception as e:  # noqa: BLE001 - any failure to load means no masker, never a crash
+        print(f"warning: {path} not loaded ({type(e).__name__})", file=sys.stderr)
+        return None
+
+
+MASK = _load_masker()
+
+
+def holds_secret(text: str) -> bool:
+    return any(rx.search(text) for rx in SECRET_RES) or bool(MASK and MASK(text) != text)
+
+
 EMAIL = re.compile(r"\b[A-Za-z0-9._%+-]+@([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,})\b")
 
 
 def load_list(path: str) -> list[dict]:
+    """The objects in a rows or verdicts file. An element that is not an object is an error naming its place: dropping
+    it would let a truncated or mis-serialised input pass as a shorter, complete one."""
     d = json.loads(Path(path).read_text(encoding="utf-8-sig"))
     if isinstance(d, dict):
         d = d.get("rows") or d.get("verdicts") or [d]
     if not isinstance(d, list):
         raise ValueError(f"{path}: expected a JSON array")
-    return [x for x in d if isinstance(x, dict)]
+    for i, x in enumerate(d, 1):
+        if not isinstance(x, dict):
+            raise ValueError(f"{path}: item {i} is {type(x).__name__}, not an object; fix the file, nothing was written")
+    return d
 
 
 def as_list(v) -> list[str]:
@@ -66,8 +102,7 @@ def problems(rows: list[dict]) -> list[str]:
             errs.append(f"{label}: authorized is {r.get('authorized')!r}; use yes, no or unknown")
         if a == "yes" and not str(r.get("approval") or "").strip():
             errs.append(f"{label}: yes without the approval record that makes it yes")
-        blob = json.dumps(r, ensure_ascii=False)
-        if any(rx.search(blob) for rx in SECRET_RES):
+        if holds_secret(json.dumps(r, ensure_ascii=False)):
             errs.append(f"{label}: holds a token, bearer value or private key; report its kind and place, not its value")
     return errs
 
@@ -100,7 +135,7 @@ def verdict_problems(rows: list[dict], verdicts: list[dict]) -> list[str]:
                 errs.append(f"{label}: contradicted needs the authorized value its evidence supports (yes, no or unknown)")
             elif a == "yes" and not str(v.get("approval") or "").strip():
                 errs.append(f"{label}: turns the row into yes without the approval record that makes it yes")
-        if any(rx.search(json.dumps(v)) for rx in SECRET_RES):
+        if holds_secret(json.dumps(v, ensure_ascii=False)):
             errs.append(f"{label}: holds a token, bearer value or private key")
     return errs
 
@@ -170,7 +205,16 @@ def main(argv=None) -> int:
     ap.add_argument("--out")
     ap.add_argument("--show-identities", action="store_true")
     ap.add_argument("--json", action="store_true")
+    ap.add_argument("--token-shapes-only", action="store_true",
+                    help="run without inspect/scripts/decide.py (a partial install): only token shapes are checked for secrets")
     a = ap.parse_args(argv)
+    if MASK is None:
+        if not a.token_shapes_only:
+            print("refused: skills/inspect/scripts/decide.py (the secret masker) could not be loaded, so rows cannot be checked "
+                  "for secrets; nothing written. Install the whole inspector plugin, or pass --token-shapes-only to check "
+                  "token shapes only.", file=sys.stderr)
+            return 2
+        print("warning: token shapes only: no contextual secret rules (Authorization headers, --password, JSON keys, query tokens)", file=sys.stderr)
     rows, verdicts = [], []
     try:
         for f in a.rows:
