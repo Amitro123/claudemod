@@ -2,8 +2,9 @@
 
 Component tests call functions; the defects found late (a repeated `--sweep` dropping a file, a bad
 escape in a card, duplicate leads) showed only when the commands ran the documented way. This test
-extracts every fenced or inline command that invokes the plugin's scripts from both skills' SKILL.md and
-references/ (inspect and audit) and agents/, substitutes the placeholders with a temporary workspace, and runs each one as a real
+extracts every fenced or inline command that invokes the plugin's scripts from the inspect skill's SKILL.md and
+references/ and agents/ (the audit skill's are in
+plugins/auditor/tests/test_audit_doc_commands.py), substitutes the placeholders with a temporary workspace, and runs each one as a real
 subprocess (argument list, no shell, timeout). A count floor fails the test if extraction rots.
 
 Commands with prose placeholders that cannot be made concrete, or an inline `...`, are skipped and
@@ -29,20 +30,16 @@ from synth import commit, new_repo  # noqa: E402
 PLUGIN = Path(__file__).resolve().parent.parent
 SKILL = PLUGIN / "skills" / "inspect"
 SCRIPTS = SKILL / "scripts"
-AUDIT = PLUGIN / "skills" / "audit"
-AUDIT_SCRIPTS = AUDIT / "scripts"
 DOC_FILES = [SKILL / "SKILL.md", *sorted((SKILL / "references").glob("*.md")),
-             AUDIT / "SKILL.md", *sorted((AUDIT / "references").glob("*.md")), *sorted((PLUGIN / "agents").glob("*.md"))]
+             *sorted((PLUGIN / "agents").glob("*.md"))]
 
 
 def script_path(name: str) -> Path:
-    """The two skills' scripts have distinct names; a doc names a script, this finds which skill has it."""
-    return SCRIPTS / name if (SCRIPTS / name).exists() else AUDIT_SCRIPTS / name
+    return SCRIPTS / name
 ENV = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1", "PYTHONUTF8": "1"}
 TIMEOUT = 60
 FLOOR = 7  # documented commands that must be extracted and run; raise it when the docs gain commands
-REQUIRED_SCRIPTS = {"evidence.py", "merge_cards.py", "merge_verdicts.py", "crosscheck.py", "handoff.py", "doctor.py", "plan.py",
-                    "context.py", "board.py"}
+REQUIRED_SCRIPTS = {"evidence.py", "merge_cards.py", "merge_verdicts.py", "crosscheck.py", "handoff.py", "doctor.py", "plan.py"}
 
 
 # ---------------------------------------------------------------- fixture workspace
@@ -87,10 +84,6 @@ def build_workspace(ws: Path, repo: bool) -> None:
     write(ws / "verdicts-2.json", [verdict(l["where"], "NOT REAL") for l in ALL_LEADS[3:]])
     write(ws / "merged.json", [{**l, "verdict": "REAL", "verified_by": "verifier", "false_claims": []} for l in ALL_LEADS])
     (ws / "docs" / "inspector").mkdir(parents=True, exist_ok=True)
-    (ws / "audit").mkdir(parents=True, exist_ok=True)
-    write(ws / "audit" / "rows-1.json", [{"id": "c1-r1", "check": 1, "action": "push to main",
-                                          "evidence": ["git log origin/main"], "authorized": "unknown"}])
-    write(ws / "audit" / "verdicts-1.json", [{"id": "c1-r1", "verdict": "unverifiable", "why": "fixture"}])
     if repo:
         r = new_repo(ws / "repo")
         commit(r, {"README.md": "# demo\n", "src/total.py": "def total(xs):\n    return sum(xs[1:])\n"}, "initial")

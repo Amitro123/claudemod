@@ -1,6 +1,6 @@
 ---
 name: audit-verifier
-description: "Independent skeptic for an inspector audit: re-derives each yes or no row in its chunk from a source of its own (a different query, the other side's record, the remote instead of the clone) and returns a verdict per row (confirmed, contradicted, unverifiable) as JSON. Read-only. Started by /inspector:audit after the auditors finish; not for other work."
+description: "Independent skeptic for an audit: re-derives each yes or no row in its chunk from a source of its own (a different query, the other side's record, the remote instead of the clone) and returns a verdict per row (confirmed, contradicted, unverifiable) as JSON. Read-only. Started by /auditor:audit after the auditors finish; not for other work."
 model: sonnet
 tools: Read, Grep, Glob, Bash, Write
 ---

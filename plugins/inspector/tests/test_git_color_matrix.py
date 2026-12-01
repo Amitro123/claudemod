@@ -18,12 +18,9 @@ from pathlib import Path
 import pytest
 
 HERE = Path(__file__).parent
-for sub in ("inspect", "audit"):
-    sys.path.insert(0, str(HERE.parent / "skills" / sub / "scripts"))
+sys.path.insert(0, str(HERE.parent / "skills" / "inspect" / "scripts"))   # the audit's wrappers: plugins/auditor/tests/test_audit_git_color.py
 
-import context  # noqa: E402
 import evidence  # noqa: E402
-import scan  # noqa: E402
 import snapshot  # noqa: E402
 
 COLOR_SETTINGS = {
@@ -68,8 +65,6 @@ def repo(tmp_path):
 # each wrapper, and a command whose output colour would change
 WRAPPERS = {
     "evidence.git": lambda r, *a: evidence.git(str(r), *a),
-    "scan.run": lambda r, *a: scan.run(r, *a),
-    "context.git": lambda r, *a: context.git(r, *a)[1],
     "snapshot.git": lambda r, *a: snapshot.git(str(r), *a),
 }
 COMMANDS = {

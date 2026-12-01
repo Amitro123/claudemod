@@ -1,6 +1,6 @@
 # claudemod: mods for Claude Code
 
-Nine mods, each installed on its own. They also work side by side: each draws its part of the band above the prompt, and the others' parts stay.
+Ten mods, each installed on its own. They also work side by side: each draws its part of the band above the prompt, and the others' parts stay.
 
 | Mod | What it does |
 |---|---|
@@ -11,7 +11,8 @@ Nine mods, each installed on its own. They also work side by side: each draws it
 | [goal-run](#goal-run-a-goal-for-the-session) | Asks for a goal when a session starts, has Claude plan it, and runs a pixel Claude to 100% as the tasks get done |
 | [brain-hud](#brain-hud-the-agents-memory-made-visible) | Agent memory with its skill built in: mistake-brain logs and routes lessons, a pixel Claude with a brain reacts to each entry, and a pane draws the memory as a graph |
 | [factory](#factory-a-software-factory) | `/factory <feature>`: a spec, your approval of its plan, a build on its own branch, checks, parallel reviews and an approver, then Claude opens the PR |
-| [inspector](#inspector-a-bug-detective-for-the-history) | `/inspector:inspect`: reads what the project promises, traces every fix PR back to the change that broke it, classifies the bugs and writes a case file of what still needs fixing; `/inspector:audit`: a read-only audit of who deployed or changed what, matched to its approval |
+| [inspector](#inspector-a-bug-detective-for-the-history) | `/inspector:inspect`: reads what the project promises, traces every fix PR back to the change that broke it, classifies the bugs and writes a case file of what still needs fixing |
+| [auditor](#auditor-an-independent-audit-of-what-was-done) | `/auditor:audit`: an independent read-only audit of deployments, commits, PRs, branches and secrets in the repository, each matched to the record that authorizes it, with a second source behind every yes and no |
 | [retro](#retro-learn-from-a-finished-run) | `/retro:distill` turns a finished run into the changes that keep its lessons (a check, a test, access, guidance, a skill or a model choice, each with evidence and how to verify it); `/retro:agent-audit` checks each sub-agent against its brief and says whether the brief, the agent, the host or the model was at fault; `/retro:board` lets sub-agents share facts with evidence |
 
 Add the marketplace once, then install the ones you want:
@@ -424,7 +425,6 @@ Fix enough bugs in a project whose parts work together, and the fixes start brea
 - **The open leads.** For each pattern it sweeps today's code for the same bug not yet fixed: the replaced expression elsewhere, other readers of a changed format, other components on the same seam. Each lead is reproduced, read or suspect, with the change it needs and the test that would prove it. What it checked and found handled is listed too. It changes no code.
 - **The case file** goes to `docs/inspector/<date>-case.md`, in the language you write in. It ends with the sha it investigated through, so the next run starts there; units left past the budget are listed by label. In the chat: the verdict, the top leads, and an offer to fix them (one `/factory` run each, with factory installed), flag them (followups) or turn a class that recurred 3+ times into a rule (brain-hud's `promote`).
 - **The handoff.** `scripts/handoff.py` turns the readers' leads into a list for whoever fixes them, word for word, each with its level and its impact's own level. A level can be lowered, never raised, and a note added afterwards is marked as unverified. (The first handoff was typed by hand, and the one wrong claim of 14 came from that.)
-- **The audit (`/inspector:audit`).** A different job from the history: what was done in a window (deployments, commits, PRs, branches, sensitive material in the repository and its commits, notifications sent) and whether each action has the record that authorizes it. `scripts/context.py` settles the facts every check needs from git (remotes with credentials stripped, the default branch's commits by committer date, branches that exist only in the clone, worktrees, ignored folders, CLIs signed in, Azure DevOps organizations named in the repository); one `auditor` agent per check reads git, GitHub, the Azure Activity Log and Azure DevOps, read-only; an `audit-verifier` re-derives every yes and no from a second source; `scripts/table.py` builds the table of action, evidence source and yes/no/unknown, refusing a row with no evidence, a yes with no approval record or a secret. `scripts/scan.py` finds emails, tokens, tenant ids and raw logs at a ref, in a commit range or on disk and prints where and what kind, never the value. Agents' own reports are never evidence.
 - **Limits.** It finds siblings of bug kinds the history already shows, not new kinds. A lead it didn't reproduce was never seen failing. In a repository that rebase-merges, each commit is its own unit.
 
 Tests: `python -m pytest plugins/inspector/tests`. They build small repositories and check:
@@ -506,6 +506,21 @@ Cross-check keeps decisions scoped to each unit, fix commit, copied expression a
 A commit with no blamed lines does not inherit another commit's blame; an ambiguous or missing
 commit is reported rather than guessed. Two unknown culprits are counted separately from
 actual agreement. These checks establish consistency of evidence, not proof of causality.
+
+## auditor: an independent audit of what was done
+
+A different job from the inspector's history: what was done in a window and whether each action has the record that authorizes it. Evidence comes from systems of record (git, GitHub, the Azure Activity Log, Azure DevOps), never from agents' own reports.
+
+```text
+/plugin install auditor@claudemod
+/auditor:audit                          # today's work
+/auditor:audit did anything leak into the repo
+```
+
+- **How it works.** `scripts/context.py` settles the facts every check needs from git (remotes with credentials stripped, the default branch's commits by committer date, branches that exist only in the clone, worktrees, ignored folders, CLIs signed in, Azure DevOps organizations named in the repository); one `auditor` agent per check reads git, GitHub, the Azure Activity Log and Azure DevOps, read-only; an `audit-verifier` re-derives every yes and no from a second source; `scripts/table.py` builds the table of action, evidence source and yes/no/unknown, refusing a row with no evidence, a yes with no approval record or a secret. `scripts/scan.py` finds emails, tokens, tenant ids and raw logs at a ref, in a commit range or on disk and prints where and what kind, never the value. Agents' own reports are never evidence.
+- **Moved from the inspector.** Up to inspector 0.9.0 this was `/inspector:audit`; the skill, its scripts and its two agents are the same, under `auditor:`. `scripts/decide.py` is a byte-identical copy of the inspector's masker and `scripts/board.py` of retro's board; tests hold both copies.
+
+Tests: `python -m pytest plugins/auditor/tests`.
 
 ## retro: learn from a finished run
 

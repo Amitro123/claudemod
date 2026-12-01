@@ -1,10 +1,10 @@
-name: inspector and retro skills
+name: inspector, auditor and retro skills
 
 on:
   push:
-    paths: ['plugins/inspector/**', 'plugins/retro/**', '.github/workflows/inspector.yml']
+    paths: ['plugins/inspector/**', 'plugins/auditor/**', 'plugins/retro/**', '.github/workflows/inspector.yml']
   pull_request:
-    paths: ['plugins/inspector/**', 'plugins/retro/**', '.github/workflows/inspector.yml']
+    paths: ['plugins/inspector/**', 'plugins/auditor/**', 'plugins/retro/**', '.github/workflows/inspector.yml']
 
 jobs:
   pytest:
@@ -25,6 +25,9 @@ jobs:
       - run: python -m pytest plugins/inspector/tests -q
         env:
           INSPECTOR_REQUIRE_PLUGIN_VALIDATE: '1'
+      - run: python -m pytest plugins/auditor/tests -q
+        env:
+          AUDITOR_REQUIRE_PLUGIN_VALIDATE: '1'
       - run: python -m pytest plugins/retro/tests -q
 
   # The inspector parses git's output, so its tests must not depend on the caller's colour settings (review F4: with
@@ -51,6 +54,7 @@ jobs:
           python-version: '3.12'
       - run: pip install pytest
       - run: python -m pytest plugins/inspector/tests -q
+      - run: python -m pytest plugins/auditor/tests -q
 
   # The same suites on Windows (docs/open-items.md item 5): paths with a drive and backslashes, `python` rather
   # than `python3`, file names Windows forbids. Slower than Linux: every test spawns git.
@@ -69,4 +73,5 @@ jobs:
           python-version: '3.12'
       - run: pip install pytest
       - run: python -m pytest plugins/inspector/tests -q
+      - run: python -m pytest plugins/auditor/tests -q
       - run: python -m pytest plugins/retro/tests -q

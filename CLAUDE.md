@@ -40,13 +40,16 @@ Each rule is marked:
    transcript, a report) is tested against output that program really printed, saved as a fixture, where one
    can be had.
 5. **[CI] The tests run in CI.** A regression test lives in a suite a workflow runs (`mods.yml` for the mods,
-   `inspector.yml` for inspector and retro). A test only run by hand isn't a regression test.
+   `inspector.yml` for inspector, auditor and retro). A test only run by hand isn't a regression test.
 
 ## Pull requests
 
-- **[review] A file with a required copy.** `plugins/inspector/skills/audit/scripts/board.py` and
-  `plugins/retro/skills/board/scripts/board.py` must be identical (a retro test checks). Change retro's, copy it
-  over the other, and run both suites (`plugins/inspector/tests`, `plugins/retro/tests`) before the commit.
+- **[review] Files with a required copy.** Each pair must be identical (a test checks). Change the source, copy it
+  over the other, and run both suites before the commit.
+  - `plugins/retro/skills/board/scripts/board.py` (source) and `plugins/auditor/skills/audit/scripts/board.py`
+    (retro's `test_board.py` checks; suites `plugins/retro/tests`, `plugins/auditor/tests`).
+  - `plugins/inspector/skills/inspect/scripts/decide.py` (source) and `plugins/auditor/skills/audit/scripts/decide.py`
+    (auditor's `test_copies.py` checks; suites `plugins/inspector/tests`, `plugins/auditor/tests`).
 
 - **[advisory] One change per PR.** A group of related fixes is one PR; a release is its own PR. Past about 800
   changed lines (tests and docs aside), split it.

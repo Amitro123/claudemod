@@ -375,7 +375,7 @@ def test_cli_uses_agent_board_env_and_exit_codes(tmp_path):
 
 
 def test_audit_skill_carries_an_identical_copy():
-    copy = ROOT.parent / "inspector" / "skills" / "audit" / "scripts" / "board.py"
+    copy = ROOT.parent / "auditor" / "skills" / "audit" / "scripts" / "board.py"
     assert copy.read_bytes() == (BOARD / "board.py").read_bytes(), "copy plugins/retro/skills/board/scripts/board.py over it"
 
 

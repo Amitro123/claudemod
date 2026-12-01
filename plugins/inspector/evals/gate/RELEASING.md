@@ -8,8 +8,9 @@ past failures lived.
 
 1. **Full CI suite green** on the commit to be released: `python3 -m pytest tests -q` and
    `bash evals/run-offline.sh` from `plugins/inspector`, plus `claude plugin validate plugins/inspector`.
-2. **`tests/test_doc_commands.py` passes.** It runs, as written, the script commands shown in both skills'
-   `SKILL.md` and `references/` (inspect and audit) and in `agents/`. It does not cover `CHANGELOG.md`, `docs/`
+2. **`tests/test_doc_commands.py` passes.** It runs, as written, the script commands shown in the inspect skill's
+   `SKILL.md` and `references/` and in `agents/` (the audit's are run by the auditor plugin's
+   `tests/test_audit_doc_commands.py`). It does not cover `CHANGELOG.md`, `docs/`
    (dated records) or this file's own `evals/` commands.
 3. **Run-artifact check on a real or acceptance run.** Finish one parallel run (references/parallel.md,
    then verify.md), then:

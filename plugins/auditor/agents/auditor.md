@@ -1,6 +1,6 @@
 ---
 name: auditor
-description: "Runs one check of an inspector audit from the brief the main conversation wrote: reads the systems of record the brief names (git, GitHub, Azure, Azure DevOps), writes evidence rows with yes/no/unknown, and a report file. Read-only. Started by /inspector:audit, one per check, in parallel; not for other work."
+description: "Runs one check of an audit from the brief the main conversation wrote: reads the systems of record the brief names (git, GitHub, Azure, Azure DevOps), writes evidence rows with yes/no/unknown, and a report file. Read-only. Started by /auditor:audit, one per check, in parallel; not for other work."
 model: sonnet
 tools: Read, Grep, Glob, Bash, Write
 ---

@@ -25,7 +25,7 @@ import sys
 from pathlib import Path
 
 ALLOWED = ("yes", "no", "unknown")
-# The floor: the token families by shape. The decision model's masker (inspect/scripts/decide.py, loaded below)
+# The floor: the token families by shape. The masker (decide.py next to this script, a copy of inspector's; loaded below)
 # adds the contextual rules (an `Authorization:` header, `--password X`, `"api_key": "X"`, `?token=X`, an env
 # assignment, a connection string), and the table refuses anything either one would change. test_audit_fail_closed.py
 # holds the two together: every shape the masker changes is a refusal here.
@@ -39,12 +39,13 @@ SECRET_RES = [re.compile(r"(?<![A-Za-z0-9])(?:gh[pousr]_[A-Za-z0-9]{20,}|github_
 
 
 def _load_masker():
-    """decide.mask_secrets, found next to this skill (both live in the inspector plugin). None if it is not there:
-    the floor above still applies, and the loss is said once on stderr."""
+    """decide.mask_secrets from decide.py next to this script: a byte-identical copy of the inspector plugin's
+    skills/inspect/scripts/decide.py (an installed plugin cannot import another's files; a test holds the copy).
+    None if it is not there: the floor above still applies, and the loss is said once on stderr."""
     import importlib.util
-    path = Path(__file__).resolve().parents[2] / "inspect" / "scripts" / "decide.py"
+    path = Path(__file__).resolve().parent / "decide.py"
     try:
-        spec = importlib.util.spec_from_file_location("_inspector_decide", path)
+        spec = importlib.util.spec_from_file_location("_auditor_decide", path)
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
         return mod.mask_secrets
@@ -206,12 +207,12 @@ def main(argv=None) -> int:
     ap.add_argument("--show-identities", action="store_true")
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--token-shapes-only", action="store_true",
-                    help="run without inspect/scripts/decide.py (a partial install): only token shapes are checked for secrets")
+                    help="run without decide.py (a partial install): only token shapes are checked for secrets")
     a = ap.parse_args(argv)
     if MASK is None:
         if not a.token_shapes_only:
-            print("refused: skills/inspect/scripts/decide.py (the secret masker) could not be loaded, so rows cannot be checked "
-                  "for secrets; nothing written. Install the whole inspector plugin, or pass --token-shapes-only to check "
+            print("refused: scripts/decide.py (the secret masker) could not be loaded, so rows cannot be checked "
+                  "for secrets; nothing written. Install the whole auditor plugin, or pass --token-shapes-only to check "
                   "token shapes only.", file=sys.stderr)
             return 2
         print("warning: token shapes only: no contextual secret rules (Authorization headers, --password, JSON keys, query tokens)", file=sys.stderr)
