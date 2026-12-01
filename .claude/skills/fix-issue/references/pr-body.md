@@ -13,7 +13,7 @@ Closes #<n>
 
 ## Regression test, failing first
 `<test file>` (runs in `<workflow>`). On `main` (<sha>): **<n> failed, <m> passed**, the failing rows named.
-After, on <sha>: <n> passed; `plugins/inspector/tests` <count>; `plugins/retro/tests` <count>.
+After, on <sha>: <n> passed; each suite of `<suite>` with its count (`plugins/inspector/tests`, `plugins/auditor/tests`, `plugins/retro/tests` …).
 
 ## Boundary cases, each with a reason
 | Row | Expected | Why |

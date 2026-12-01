@@ -34,7 +34,7 @@ Each rule is marked:
    - an empty, cut-off or escaped value;
    - another platform's form of the same thing.
 
-   Add them to a table where one exists (`plugins/inspector/tests/test_scan_matrix.py` is the model). Say why
+   Add them to a table where one exists (`plugins/auditor/tests/test_scan_matrix.py` is the model). Say why
    each was chosen, and don't claim the table covers every variant: it covers the ones named.
 4. **[advisory] Fixtures from real output.** Code that parses another program's output (git, gh, az, a
    transcript, a report) is tested against output that program really printed, saved as a fixture, where one

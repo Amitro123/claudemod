@@ -1,7 +1,7 @@
 ---
 name: fix-issue
 description: "Takes one open GitHub issue in this repository (a bug in a mod, inspector or retro) to a pull request that meets CLAUDE.md: confirms the bug on main, sweeps for the same bug elsewhere, writes a table test that fails first, fixes it, runs it on real input, and opens the PR with the evidence, the pre-merge check posted and its eval row. Hands back the PR link, what the sweep found beyond the issue, and what was not checked."
-when_to_use: "The user names an issue to fix or says to start the next one: 'תתחיל עם 186', 'תתקן את 198', 'fix issue #N', 'go over this issue', 'תעבור על ה-issue הזה'. Not for a feature with no bug behind it (that is the factory), and not for reviewing someone else's PR."
+when_to_use: "The user names an issue to fix or says to start the next one: 'תתחיל עם 186', 'תתקן את 198', 'fix issue #N', 'go over this issue', 'תעבור על ה-issue הזה'. Also a code review's findings, or a patch someone wrote for them: 'here is the CR', 'תעבור על השינויים ואם הם טובים תדחוף'. Not for a feature with no bug behind it (that is the factory), and not for reviewing someone else's PR."
 ---
 
 # Fix an issue, CLAUDE.md style
@@ -14,7 +14,7 @@ when_to_use: "The user names an issue to fix or says to start the next one: 'ת�
   bring it up to date by merging `origin/main` into it, never by a reset or a force push. If it still has an open PR,
   a new `fix/<short-name>` off `origin/main`, with the user's yes to push it.
 - `<suite>`: the suites CI runs for the files you will touch (`.github/workflows/`): `inspector.yml` runs
-  `python -m pytest plugins/inspector/tests -q` and `plugins/retro/tests`; `skill.yml` runs
+  `python -m pytest plugins/inspector/tests -q`, `plugins/auditor/tests` and `plugins/retro/tests`; `skill.yml` runs
   `python -m pytest plugins/brain-hud/tests/skill -q`; `mods.yml` runs `claude plugin validate plugins/<mod>` and
   `claude plugin test plugins/<mod>` (a mod's tests are TypeScript, under its `tests/`).
 - Already fixed? `gh api "repos/<owner>/<name>/pulls?state=closed&per_page=20"` and a probe on `origin/main`. A PR
@@ -39,7 +39,7 @@ with the same defect. One PR for the related fixes; a finding in another compone
 3. **Sweep for siblings.** Grep the repository for every other reader of the same input or user of the same
    pattern (`grep -rn '<the env var | the regex | the loader>' --include=*.py --include=*.ts`). Done: each hit is
    either fixed in this PR or named as checked. In every run so far the sweep found a gap the issue did not name.
-4. **Table test, failing first.** Extend the existing table where one exists (`plugins/inspector/tests/test_scan_matrix.py`
+4. **Table test, failing first.** Extend the existing table where one exists (`plugins/auditor/tests/test_scan_matrix.py`
    is the model); else a new `tests/test_<thing>_matrix.py`. One row per shape, each with its reason: the issue's
    rows, then neighbours (another platform's form, cut off, escaped, empty, the control that must not change).
    Real output as fixtures where the bug parses another program's output. Run it on main and keep the summary
@@ -82,6 +82,11 @@ with the same defect. One PR for the related fixes; a finding in another compone
 - A review fixed after the PR merged → the merge came before the fixes were pushed → keep the PR a draft until they are (step 10); if it merged anyway, open the rest as a new PR.
 - An env-var test row with `\x00` errors before the code runs → the OS refuses NUL in the environment → pick a control character a user can paste (`\x1b`).
 - The fix passes its table but the real-input run still shows a false hit → the rule was too loose for real output → add that output as a row, tighten, rerun both.
+- A patch someone else wrote (a chat, another tool) fails a suite you didn't touch → it changed one side of a
+  required copy (CLAUDE.md, "Files with a required copy"), or its commit carries a `Claude-Session:` line → check both
+  before the first push, and run every suite that holds a copy.
+- A stacked PR's diff shows the PR below it → its base is still that PR's branch → after each merge, retarget the
+  next one to `main` (`gh api -X PATCH …/pulls/<n> -f base=main`) and fix the "stacked on" line in its body.
 - Two open PRs conflict only in the premerge eval table → both appended a row → keep both rows (or `merge=union`, PR #204).
 
 ## Output
