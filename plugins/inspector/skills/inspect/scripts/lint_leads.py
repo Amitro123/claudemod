@@ -6,7 +6,8 @@
 Input: a JSON array of leads, or case cards (their `complete.siblings`), from a file, a folder or
 stdin (`-`). Output, one line per finding: `<where> | <rule id> | <warn|info> | <message>`.
 Exit 0 always, except `--strict` (exit 1 when any warn) and invalid input (exit 2).
-Rules L1-L10: references/labels.md says what each label means.
+Rules L1-L11: references/labels.md says what each label means. `--path P` (repeatable) turns L11 on: a lead whose `where` is outside
+the paths the run was scoped to, and not marked `out_of_scope`, is a warn.
 """
 from __future__ import annotations
 
@@ -171,8 +172,22 @@ def rule_l10(s: dict) -> list[Finding]:
 RULES = (rule_l1, rule_l2, rule_l3, rule_l4, rule_l5, rule_l6, rule_l7, rule_l8, rule_l9, rule_l10)
 
 
-def lint(lead: dict) -> list[Finding]:
-    return [f for r in RULES for f in r(lead)]
+def rule_l11(s: dict, paths: list[str]) -> list[Finding]:
+    """A lead about a file outside the run's --path (issue #224: an investigator read an infrastructure template and a dashboard
+    export that the brief did not name, and cited them as evidence). A lead may be out of scope on purpose: it says so."""
+    if not paths or leadsio.flag_set(s.get("out_of_scope")):
+        return []
+    where = text(s.get("where")).replace("\\", "/")
+    file = re.sub(r":\d+(?:[-:]\d+)*$", "", where).strip("/")
+    prefixes = [p.strip("/") for p in paths]
+    if not file or any(file == p or file.startswith(p + "/") for p in prefixes):
+        return []
+    return [("L11", "warn", f"`where` is outside --path ({', '.join(prefixes)}); read it as out of scope: list it under `## Out of scope reads` "
+                            "and set `out_of_scope: true`, or drop the lead")]
+
+
+def lint(lead: dict, paths: list[str] | None = None) -> list[Finding]:
+    return [f for r in RULES for f in r(lead)] + rule_l11(lead, paths or [])
 
 
 def load(src: str) -> list[dict]:
@@ -184,6 +199,7 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("leads", help="a leads JSON file, a folder of *.json, or - for stdin")
     ap.add_argument("--strict", action="store_true", help="exit 1 when any finding is a warn")
+    ap.add_argument("--path", action="append", default=[], metavar="PREFIX", help="the run's --path (repeatable): turns on L11")
     a = ap.parse_args(argv)
     try:
         leads = load(a.leads)
@@ -193,7 +209,7 @@ def main(argv=None) -> int:
     warns = 0
     for i, s in enumerate(leads):
         where = text(s.get("where")) or f"#{i + 1}"
-        for rule, sev, msg in lint(s):
+        for rule, sev, msg in lint(s, a.path):
             warns += sev == "warn"
             print(f"{where} | {rule} | {sev} | {msg}")
     return 1 if a.strict and warns else 0

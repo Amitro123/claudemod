@@ -36,7 +36,7 @@ def normalize_json(r: dict, extra: list[str] | None = None) -> dict:
     # stay compared.
     plugin = (out.get("snapshot") or {}).get("plugin")
     if isinstance(plugin, dict):
-        plugin.update(path="<PLUGIN>", fingerprint="<FINGERPRINT>", version="<VERSION>")
+        plugin.update(path="<PLUGIN>", fingerprint="<FINGERPRINT>", version="<VERSION>", **({"files": "<FILES>"} if "files" in plugin else {}))
     return out
 
 
@@ -46,7 +46,7 @@ def normalize_md(text: str, volatile: list[str]) -> str:
     text = re.sub(r"python3? '?[^\s']*evidence\.py'?", "python3 <SCRIPT>", text)
     # shell quoting of a path is platform dependent (a Windows path is quoted, a POSIX temp path is not)
     text = text.replace("'<VOLATILE>'", "<VOLATILE>")
-    text = re.sub(r"^Inspector \S+ · fingerprint [0-9a-f]+$", "Inspector <VERSION> · fingerprint <FINGERPRINT>", text, flags=re.M)
+    text = re.sub(r"^Inspector \S+ · fingerprint [0-9a-f]+(?: · \d+ files)?$", "Inspector <VERSION> · fingerprint <FINGERPRINT> · <FILES> files", text, flags=re.M)
     text = re.sub(r"^Plugin files: `.*`$", "Plugin files: `<PLUGIN>`", text, flags=re.M)
     text = re.sub(r"(<VOLATILE>)[\\/]cases[\\/]", r"\1/cases/", text)
     return text.replace("\\", "/")

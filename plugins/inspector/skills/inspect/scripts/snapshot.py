@@ -22,7 +22,9 @@ def plugin_identity(root: Path = PLUGIN_ROOT) -> dict:
     for path in sorted(paths):
         digest.update(path.relative_to(root).as_posix().encode() + b'\0')
         digest.update(path.read_bytes() + b'\0')
-    return {'version': manifest['version'], 'fingerprint': digest.hexdigest(),
+    # `files`: how many files the fingerprint covers. A cached copy that kept the version number but not every file (issue #217:
+    # a copy registered as 0.9.0 lacked 12 files of the same version) differs here, and in the fingerprint, from a clean install.
+    return {'version': manifest['version'], 'fingerprint': digest.hexdigest(), 'files': len(paths),
             'path': str(root.resolve())}
 
 

@@ -4,6 +4,7 @@ collector and the plan print. No network, no agents."""
 from __future__ import annotations
 
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -95,7 +96,8 @@ def test_the_plans_commands_use_the_interpreter(tmp_path, monkeypatch) -> None:
     env = {**__import__("os").environ, "INSPECTOR_PYTHON": "pyx"}
     assert subprocess.run([sys.executable, str(PLAN), "--run", str(run)], env=env, capture_output=True).returncode == 0
     md = (run / "plan" / "plan.md").read_text(encoding="utf-8")
-    cmds = [ln for ln in md.splitlines() if ".py" in ln and "scripts/" in ln and ln[:3].strip().rstrip(".").isdigit()]
+    numbered = lambda ln: re.match(r"^(?:(?:collect|verify)-)?\d+\. ", ln)       # steps are labelled by phase (collect-1., verify-1.)
+    cmds = [ln for ln in md.splitlines() if ".py" in ln and "scripts/" in ln and numbered(ln)]
     assert cmds and all(ln.split(". ", 1)[1].startswith('pyx "') for ln in cmds) and "python3" not in md
 
 
