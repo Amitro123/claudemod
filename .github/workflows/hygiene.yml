@@ -1,0 +1,27 @@
+name: pull request hygiene
+
+# CLAUDE.md "No session links", held by CI: no commit of the PR and not its description carries a link to a Claude
+# session. `edited` too, so a description changed after the PR opened is checked again.
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened]
+
+jobs:
+  session-links:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # the PR's base commit, to list base..head
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install pytest
+      - run: python -m pytest tools -q
+      # The description is text anyone opening a PR writes: it reaches the script through the environment, never
+      # through the shell line.
+      - run: python3 tools/no_session_links.py --base "$BASE_SHA" --head "$HEAD_SHA"
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_BODY: ${{ github.event.pull_request.body }}
