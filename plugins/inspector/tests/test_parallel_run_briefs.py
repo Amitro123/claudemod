@@ -174,3 +174,34 @@ def test_readers_are_told_to_probe_the_code_at_the_ref_not_the_dossier_hunk(tmp_
     for name in ("reader-1.prompt.md",):
         text = prompt(run, name)
         assert "show " in text and ":<path>" in text and "dossier" in text and "older" in text, name
+
+
+# ---- every agent is given a budget ------------------------------------------------------------------------------
+# Retro of 2026-12-01 (#236): once agent-audit read the briefs plan.py points at, 6 of the run's 13 agents still had
+# no tool-call budget: the brief-writer, the docs-checker and the 4 verifiers. Readers, sweepers and the investigator
+# had one. Rows: every prompt of the collect phase and of the verify phase (with a docs question, so the
+# docs-checker's prompt is written too).
+
+BUDGET_LINE = __import__("re").compile(r"\bAt most \d+ tool calls\b", __import__("re").I)
+
+
+def test_every_prompt_of_a_parallel_run_names_a_tool_call_budget(tmp_path):
+    run = scoped_run(tmp_path)
+    (run / "leads.json").write_text(json.dumps([
+        {"where": "plugins/factory/a.ts:1", "what": "lead one", "level": "read"},
+        {"where": "plugins/factory/b.ts:2", "what": "lead two", "level": "read",
+         "needs_host_check": "Does the host reload a mod's module while sub-agents run?"},
+    ]), encoding="utf-8")
+    p = subprocess.run([sys.executable, str(PLAN), "--run", str(run), "--phase", "verify"], capture_output=True, text=True,
+                       encoding="utf-8")
+    assert p.returncode == 0, p.stderr
+    prompts = sorted((run / "plan").glob("*.prompt.md"))
+    names = {f.name for f in prompts}
+    assert {"brief-writer.prompt.md", "docs-checker.prompt.md", "verifier-1.prompt.md", "reader-1.prompt.md",
+            "sweeper-1.prompt.md"} <= names, names
+    assert [f.name for f in prompts if not BUDGET_LINE.search(f.read_text(encoding="utf-8"))] == []
+
+
+def test_a_small_run_s_investigator_keeps_its_budget(tmp_path):
+    run = scoped_run(tmp_path, n=2)
+    assert BUDGET_LINE.search(prompt(run, "investigator.prompt.md"))
