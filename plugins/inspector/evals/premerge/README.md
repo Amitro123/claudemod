@@ -136,4 +136,5 @@ those the guard is a test that covers the whole family (the route guard's corpus
 | 2026-12-02 | inspector, auditor: compound key names (SECRET_KEY=, SESSION_KEY=) are masked (L7 swept into decide.py) | none (4 of 4 answered; typesafe/jev-1.13, $0.0001; run on 913ad21) | — |
 | 2026-12-02 | inspector: every agent of a parallel run is given a tool-call budget | none (4 of 4 answered; typesafe/jev-1.13, $0.0001; run on c0b36c1) | — |
 | 2026-12-02 | skills: release, and two fix-issue gotchas, from the second retro (R3, R4, R5) | none (4 of 4 answered; typesafe/jev-1.13, $0.0001; run on ce14be9) | — |
+| 2026-12-02 | retro: a budget per case is judged per case, not as the agent's total (second retro R2) | none (4 of 4 answered; typesafe/jev-1.13, $0.0002; run on b76b037, the same tree) | — |
 | 2026-12-02 | release: inspector 0.11.0, retro 0.4.1, auditor 0.1.1 | none (4 of 4 answered; typesafe/jev-1.13, $0.0001; run on 43e7834) | — |
