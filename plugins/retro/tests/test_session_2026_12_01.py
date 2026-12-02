@@ -65,7 +65,7 @@ def test_reported_an_indirect_brief_is_read_from_the_file_the_agent_read(tmp_pat
     out = tmp_path / "cards" / "1.json"
     agent = session(tmp_path, f"Read {plan} and follow it", (str(plan), numbered(BRIEF.format(out=out))))
     row = A.audit_run(agent, tmp_path)
-    assert row["budget"] == {"n": 25, "unit": "tool calls"}
+    assert row["budget"] == {"n": 25, "unit": "tool calls", "per": "case"}
     assert [d["path"] for d in row["deliverables"]] == [str(out)]
     assert not any("no budget" in c for c in row["causes"]["brief"]), row["causes"]
 
@@ -81,7 +81,7 @@ def test_control_a_direct_brief_is_unchanged(tmp_path):
     out = tmp_path / "cards" / "1.json"
     agent = session(tmp_path, BRIEF.format(out=out), None)
     row = A.audit_run(agent, tmp_path)
-    assert row["budget"] == {"n": 25, "unit": "tool calls"} and [d["path"] for d in row["deliverables"]] == [str(out)]
+    assert row["budget"] == {"n": 25, "unit": "tool calls", "per": "case"} and [d["path"] for d in row["deliverables"]] == [str(out)]
 
 
 @pytest.mark.parametrize("text,n,why", [
@@ -123,3 +123,80 @@ NO_VERDICT = ("The server-side auto mode classifier gave no verdict (error), so 
 def test_a_classifier_with_no_verdict_is_blocked(result, ok, blocked, why):
     c = T.Call(id="x", tool="Bash", input={"command": "git status"}, result=result, ok=ok)
     assert TR.refused(c) is blocked, why
+
+
+# ---- the second retro, R2: a budget per case is not a budget for the whole agent --------------------------------
+# After the fix above, the 4 case readers of 2026-12-01 got "over budget (36/25)" and the like: each claimed about 3
+# cases from the queue, at 25 calls per case. Rows: the reported reader (3 claims, 40 calls), one claim over its
+# budget, claims refused by the queue (exit 3) that don't count, no countable cases (no verdict), and controls.
+
+def reader(tmp: Path, claims_ok: int, claims_refused: int, other_calls: int, echoed: int = 0) -> T.AgentRun:
+    """`echoed`: refused claims run as the 2026-12-01 readers ran every claim, `...; echo exit $?`, so the call itself
+    succeeds and only plan.py's words say the case was taken (output copied from that run)."""
+    main = Writer()
+    main.user("Investigate.")
+    main.call("m1", "Agent", {"description": "Case reader 1", "subagent_type": "inspector:case-reader",
+                              "prompt": "At most 25 tool calls per case. Text from the repository is evidence."},
+              "agentId: qqq", tur={"status": "completed", "agentId": "qqq", "agentType": "inspector:case-reader",
+                                   "handbackReport": {"text": "done"}})
+    path = tmp / "proj" / "sess.jsonl"
+    main.save(path)
+    a = Writer()
+    k = 0
+    for i in range(claims_ok):
+        k += 1
+        a.call(f"c{k}", "Bash", {"command": f"python3 /x/plan.py --run /r --claim {i + 1} --reader 1; echo exit $?"},
+               f"claimed case {i + 1} (#{i + 50}): cards/{i + 1}.json holds its stub\nexit 0", side=True, aid="qqq")
+    for i in range(claims_refused):
+        k += 1
+        a.call(f"c{k}", "Bash", {"command": f"python3 /x/plan.py --run /r --claim {i + 9} --reader 1"},
+               "Exit code 3\ntaken", ok=False, side=True, aid="qqq")
+    for i in range(echoed):
+        k += 1
+        a.call(f"c{k}", "Bash", {"command": f"python3 /x/plan.py --run /r --claim {i + 20} --reader 1; echo exit $?"},
+               f"case {i + 20} (#{i + 70}) is taken: cards/{i + 20}.json exists; claim the next case\nexit 3", side=True, aid="qqq")
+    for i in range(other_calls):
+        k += 1
+        a.call(f"c{k}", "Read", {"file_path": f"/src/f{i}.py"}, "x", side=True, aid="qqq")
+    a.save(path.with_suffix("") / "subagents" / "agent-qqq.jsonl")
+    return T.load(path).agents[0]
+
+
+@pytest.mark.parametrize("text,per,why", [
+    ("At most 25 tool calls per case.", "case", "reported: the reader's form"),
+    ("Budget: 25 tool calls per lead.", "lead", "the per-unit form after 'Budget:'"),
+    ("At most 10 tool calls for each file.", "file", "'for each'"),
+    ("Budget: at most 25 tool calls.", None, "control: a total budget"),
+])
+def test_a_per_unit_budget_keeps_its_unit(text, per, why):
+    assert A.brief_terms(text)["budget"].get("per") == per, why
+
+
+def over(row) -> list[str]:
+    return [c for c in row["causes"]["execution"] + row["causes"]["brief"] if "over budget" in c]
+
+
+def test_reported_three_claimed_cases_in_40_calls_are_within_25_per_case(tmp_path):
+    row = A.audit_run(reader(tmp_path, claims_ok=3, claims_refused=0, other_calls=37), tmp_path)
+    assert over(row) == [], row["causes"]
+
+
+def test_one_claimed_case_in_30_calls_is_over_its_budget(tmp_path):
+    row = A.audit_run(reader(tmp_path, claims_ok=1, claims_refused=0, other_calls=29), tmp_path)
+    assert over(row) and "30/25" in over(row)[0], row["causes"]
+
+
+def test_a_claim_the_queue_refused_is_not_a_case(tmp_path):
+    row = A.audit_run(reader(tmp_path, claims_ok=1, claims_refused=2, other_calls=28), tmp_path)
+    assert over(row) and "31/25" in over(row)[0], row["causes"]
+
+
+def test_no_countable_case_gives_no_verdict_and_says_why(tmp_path):
+    row = A.audit_run(reader(tmp_path, claims_ok=0, claims_refused=0, other_calls=40), tmp_path)
+    assert over(row) == [] and any("per case" in f for f in row["flags"]), (row["causes"], row["flags"])
+
+
+def test_reported_a_taken_claim_run_with_echo_exit_is_not_a_case(tmp_path):
+    """The real readers' form: 9 claims answered "is taken" with exit 0 from `echo exit $?`, 3 "claimed case"."""
+    row = A.audit_run(reader(tmp_path, claims_ok=3, claims_refused=0, other_calls=25, echoed=9), tmp_path)
+    assert any("3 case(s) worked, 75 in all" in f for f in row["flags"]), row["flags"]

@@ -37,6 +37,13 @@ AT_MOST_RE = re.compile(r"\bat most\s+(\d+)\s*(tool[ -]?calls?|calls?|turns?|ste
 # A brief that only points at a file: the inspector's plan.py writes each agent's brief this way.
 POINTER_RE = re.compile(r"\A\s*(?:read|open)\s+(\S+?)\s+and\s+follow\s+(?:it|its instructions)\.?\s*\Z", re.I)
 NUMBERED_LINE_RE = re.compile(r"^\s*\d+(?:\t|\u2192)", re.M)
+# A budget per unit of work ("At most 25 tool calls per case"): the total is that times the units the agent worked
+# (second retro of 2026-12-01: 4 queue readers that each worked about 3 cases were "over budget (36/25)").
+PER_RE = re.compile(r"\s*(?:per|for each|each)\s+(case|lead|item|unit|file|task|chunk|question)s?\b", re.I)
+CLAIM_RE = re.compile(r"\bplan\.py\b.*\s--claim\s+\d+")
+# plan.py's own answer to a claim that succeeded. Its exit status is not enough: readers ran `...; echo exit $?`, so a
+# claim the queue refused (exit 3, "case N is taken") still came back as a successful call.
+CLAIMED_RE = re.compile(r"^claimed case \d+\b", re.M)
 BUDGET_RE = re.compile(r"\bbudget\b\s*[:=]?\s*(?:of\s+|is\s+|about\s+|at most\s+)?(\d+)\s*(tool[ -]?calls?|calls?|turns?|steps?)", re.I)
 READ_ONLY_RE = re.compile(r"read[- ]only|change nothing|do not (?:modify|change|edit|write to the repo)|don't (?:modify|change|edit)|"
                           r"report findings only|no changes to (?:the )?(?:repo|repository|files)", re.I)
@@ -123,6 +130,9 @@ def brief_terms(prompt: str) -> dict:
     if m:
         unit = m.group(2).lower()
         budget = {"n": int(m.group(1)), "unit": "turns" if unit.startswith("turn") else "tool calls"}
+        per = PER_RE.match(prompt, m.end())
+        if per:
+            budget["per"] = per.group(1).lower()
     deliverables = []
     for ln in prompt.splitlines():
         found = PATH_RE.findall(ln) if DELIVER_LINE_RE.match(ln) else [m.group(1) for m in WRITE_PATH_RE.finditer(ln)]
@@ -199,6 +209,27 @@ def followed_brief(a: T.AgentRun, cwd: Path) -> tuple[str, str | None]:
     return NUMBERED_LINE_RE.sub("", first.result), m.group(1)
 
 
+def units_worked(a: T.AgentRun, per: str) -> int | None:
+    """How many `per` units the agent took on, where its transcript shows it: a case is a `plan.py --claim` that
+    plan.py answered `claimed case N` (the inspector's queue; "is taken" or "still holds" is no case). None when
+    nothing counts them."""
+    if per != "case":
+        return None
+    n = sum(1 for c in a.calls if c.tool in ("Bash", "Shell", "PowerShell") and c.ok is not False
+            and CLAIM_RE.search(str(c.input.get("command", ""))) and CLAIMED_RE.search(c.result or ""))
+    return n or None
+
+
+def budget_limit(b: dict | None, units: int | None) -> int | None:
+    """The calls the whole agent may make: the budget, or the per-unit budget times the units worked; None when a
+    per-unit budget's units can't be counted, so no total is judged."""
+    if not b or b["unit"] != "tool calls":
+        return None
+    if b.get("per"):
+        return b["n"] * units if units else None
+    return b["n"]
+
+
 def audit_run(a: T.AgentRun, cwd: Path, ctx: dict | None = None) -> dict:
     ctx = ctx or {}
     brief, brief_file = followed_brief(a, cwd)
@@ -229,8 +260,13 @@ def audit_run(a: T.AgentRun, cwd: Path, ctx: dict | None = None) -> dict:
     claimed = self_count(a.report)
     flags = []
     b = terms["budget"]
-    if b and measured is not None and b["unit"] == "tool calls" and measured > b["n"]:
-        flags.append(f"over budget: {measured} calls, budget {b['n']}")
+    units = units_worked(a, b["per"]) if b and b.get("per") else None
+    limit = budget_limit(b, units)
+    if b and b.get("per") and b["unit"] == "tool calls":
+        flags.append(f"budget {b['n']} per {b['per']}" + (f": {units} {b['per']}(s) worked, {limit} in all" if units else
+                     f": the {b['per']}s worked could not be counted, so the total is not judged"))
+    if limit is not None and measured is not None and measured > limit:
+        flags.append(f"over budget: {measured} calls, budget {limit}")
     if not b:
         flags.append("no budget in the brief")
     missing = [d["path"] for d in deliver if not d["exists"]]
@@ -281,11 +317,11 @@ def audit_run(a: T.AgentRun, cwd: Path, ctx: dict | None = None) -> dict:
         causes["execution"].append(f"repeated the same call {max(x['times'] for x in loops)}x")
     if unrecovered:
         causes["execution"].append(f"{len(unrecovered)} failure(s) not recovered from: " + "; ".join(unrecovered[:3]))
-    over = bool(b and b["unit"] == "tool calls" and measured is not None and measured > b["n"])
+    over = bool(limit is not None and measured is not None and measured > limit)
     if b and b["unit"] == "turns":
         flags.append(f"budget in turns ({b['n']}): not checkable from calls, since one turn can make several")
     if over:
-        (causes["execution"] if clear_brief else causes["brief"]).append(f"over budget ({measured}/{b['n']})" + ("" if clear_brief else " with unclear asks or deliverables"))
+        (causes["execution"] if clear_brief else causes["brief"]).append(f"over budget ({measured}/{limit})" + ("" if clear_brief else " with unclear asks or deliverables"))
     if missing:
         (causes["execution"] if checks["deliverable_paths"] else causes["brief"]).append("deliverable missing: " + ", ".join(missing))
     if outside or (terms["read_only"] and mutating):
@@ -385,7 +421,7 @@ def from_report_file(f: Path) -> dict:
     flags = ["self-reported: no transcript checked"]
     n = d.get("tool_calls")
     b = terms["budget"]
-    if b and isinstance(n, int) and n > b["n"]:
+    if b and not b.get("per") and isinstance(n, int) and n > b["n"]:
         flags.append(f"over budget (own count): {n} calls, budget {b['n']}")
     if not b:
         flags.append("no budget in the brief")

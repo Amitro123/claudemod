@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Fixed (second retro of 2026-12-01, R2): `agents.py` read "At most 25 tool calls per case" as 25 for the whole agent, so the inspector's 4 queue readers, each of which worked 3 cases, were "over budget (36/25)" and the like. A budget "per case / lead / file ..." keeps its unit (`per` in the JSON); for cases the audit counts the claims plan.py answered `claimed case N` (not the exit status: readers ran `...; echo exit $?`, so a refused claim still exited 0) and judges calls against the budget times that count. When nothing counts the units, it says so and gives no verdict. On that run: 0 readers over, 3 cases and 75 calls each.
+
 ## 0.4.1 (2026-12-02)
 
 The sub-agent audit reads the brief an agent was pointed at (`Read <file> and follow it`) and the inspector's budget and output wording; a call the host's safety classifier couldn't judge is listed as blocked.
