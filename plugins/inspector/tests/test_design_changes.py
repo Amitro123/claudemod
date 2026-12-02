@@ -136,18 +136,21 @@ def test_terms_are_words_hyphenated_and_numbered_without_stop_words() -> None:
 # holding a non-ASCII byte or a quote (`+++ "b/\327\240..."`): the first kept the tab in the label, the second set no
 # path, so the terms that doc removed were never counted and the design change went unreported.
 # (the skill folder, why)
+import os  # noqa: E402
+
+import pytest  # noqa: E402
+
 QUOTED = [
     ("skills/router", "control: a plain name"),
     ("skills/my router", "a space: git ends the name with a tab"),
     ("skills/נתב", "a non-ASCII name: git C-quotes it with octal bytes"),
-    ('skills/qu"ote', "a quote: git C-quotes it with an escaped quote"),
+    # Windows forbids `"` in a file name (CI's pytest-windows): the row cannot exist there, as in auditor's test_audit.py.
+    pytest.param('skills/qu"ote', "a quote: git C-quotes it with an escaped quote",
+                 marks=pytest.mark.skipif(os.name == "nt", reason="Windows forbids this character in a file name")),
 ]
 
 
-import pytest  # noqa: E402
-
-
-@pytest.mark.parametrize("folder,why", QUOTED, ids=[q[1] for q in QUOTED])
+@pytest.mark.parametrize("folder,why", QUOTED, ids=["plain", "space", "non-ascii", "quote"])
 def test_a_doc_git_quotes_still_counts(tmp_path: Path, folder: str, why: str) -> None:
     r = new_repo(tmp_path / "r")
     skill = f"{folder}/SKILL.md"
