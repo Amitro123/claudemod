@@ -22,12 +22,14 @@ import json
 import os
 import subprocess
 import sys
+import re
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import decide  # noqa: E402
 
-CAP = 40_000          # diff characters sent; a longer diff is cut and says so
+CAP = 40_000          # diff characters sent per request; a longer diff is read in parts of whole files
+MAX_PARTS = 8         # requests per check at most: past them, the files left are named as not read
 DEFAULT_CUT = 0.5
 EXCLUDE = [":(exclude)*.lock", ":(exclude)package-lock.json", ":(exclude)*.svg", ":(exclude)*.png",
            ":(exclude)*.gif", ":(exclude)*.ipynb"]
@@ -81,9 +83,63 @@ def request_body(diff: str, title: str, model: str) -> tuple[dict, bool]:
                                        for k, (q, _) in QUESTIONS.items()}}), cut
 
 
+def split_diff(diff: str, cap: int = CAP) -> tuple[list[str], list[str]]:
+    """The diff in parts of whole files, each under `cap` where a file allows, in order; and the files past MAX_PARTS,
+    left out. A small --stat block before the first file is repeated at the top of each part (it shows the whole
+    change). A file alone over `cap` is a part of its own, which request_body still cuts and says so."""
+    i = diff.find("diff --git ")
+    if i < 0:
+        return [diff], []
+    head = diff[:i]
+    stat = head if len(head) <= cap // 10 else ""
+    sections = [x for x in re.split(r"(?m)^(?=diff --git )", diff[i:]) if x]
+    parts, cur = [], stat
+    for sec in sections:
+        if cur != stat and len(cur) + len(sec) > cap:
+            parts.append(cur)
+            cur = stat
+        cur += sec
+    parts.append(cur)
+    left = [n for x in parts[MAX_PARTS:] for n in re.findall(r"(?m)^diff --git a/(\S+)", x)]
+    return parts[:MAX_PARTS], left
+
+
 def check(diff: str, title: str = "", model: str = decide.DEFAULT_MODEL, cut: float = DEFAULT_CUT,
           post=None) -> dict:
-    """{"flagged": [{id, p, question, look}], "p": {id: p}, "meta": {...}}. Never raises."""
+    """{"flagged": [{id, p, question, look[, parts]}], "p": {id: p}, "meta": {...}}. Never raises. A diff over CAP is
+    read in parts of whole files (retro of 2026-12-01, R2: it was cut, and authors split it by hand): a question is
+    yes when any part says yes (its highest p, and which parts), and unanswered when any part left it unanswered."""
+    if not diff.strip() or len(decide.scrub(diff)) <= CAP:
+        return _check_one(diff, title, model, cut, post)
+    parts, left = split_diff(diff)
+    n = len(parts)
+    runs = [_check_one(x, f"{title} (part {k} of {n}: whole files of a diff too long for one request)", model, cut, post)
+            for k, x in enumerate(parts, 1)]
+    p: dict = {}
+    for r in runs:
+        for q, v in r["p"].items():
+            p[q] = max(v, p.get(q, 0.0))
+    missing = [q for q in QUESTIONS if any(q in r["meta"]["missing"] for r in runs)]
+    costs = [r["meta"]["cost"] for r in runs if r["meta"].get("cost") is not None]
+    cut_parts = [k for k, r in enumerate(runs, 1) if r["meta"].get("diff_cut")]
+    meta = {"model": model, "cut": cut, "seconds": round(sum(r["meta"]["seconds"] for r in runs), 2),
+            "cost": round(sum(costs), 6) if costs else None, "diff_cut": bool(cut_parts), "parts": n,
+            "cut_parts": cut_parts, "cut_files": [f for k in cut_parts for f in re.findall(r"(?m)^diff --git a/(\S+)", parts[k - 1])],
+            "not_read": left, "part_errors": {k: r["meta"]["error"] for k, r in enumerate(runs, 1) if r["meta"].get("error")},
+            "answered": len(QUESTIONS) - len(missing), "missing": missing}
+    flagged = [{"id": q, "p": round(p[q], 2), "question": QUESTIONS[q][0], "look": QUESTIONS[q][1],
+                "parts": [k for k, r in enumerate(runs, 1) if r["p"].get(q, 0) >= cut]}
+               for q in QUESTIONS if q not in missing and p.get(q, 0) >= cut]
+    # a yes still stands when another part left the question unanswered: report it, and the question stays unchecked there
+    flagged += [{"id": q, "p": round(p[q], 2), "question": QUESTIONS[q][0], "look": QUESTIONS[q][1],
+                 "parts": [k for k, r in enumerate(runs, 1) if r["p"].get(q, 0) >= cut]}
+                for q in missing if p.get(q, 0) >= cut]
+    return {"flagged": sorted(flagged, key=lambda f: -f["p"]), "p": p, "meta": meta}
+
+
+def _check_one(diff: str, title: str = "", model: str = decide.DEFAULT_MODEL, cut: float = DEFAULT_CUT,
+               post=None) -> dict:
+    """One request: the four questions on one diff (cut at CAP)."""
     post = post or decide._post
     meta: dict = {"model": model, "cut": cut, "seconds": 0.0, "cost": None, "diff_cut": False}
     if not diff.strip():
@@ -125,19 +181,35 @@ def report(r: dict) -> str:
                 "checked. The check is advisory: merge on your own review.\n")
     missing = m.get("missing", [])
     n = len(QUESTIONS)
+    parts = m.get("parts")
+    read = ""
+    if parts:
+        read = f"; read in {parts} parts of whole files"
+        if m.get("diff_cut"):
+            read += (f"; the diff was cut at 40k characters in part {', '.join(map(str, m['cut_parts']))}"
+                     f" ({', '.join(m['cut_files'])}: one file over 40k)")
+        else:
+            read += ", none cut"
+    elif m.get("diff_cut"):
+        read = "; the diff was cut at 40k characters"
     head = (f"premerge: {n - len(missing)} of {n} answered, {len(r['flagged'])} yes (cut {m['cut']}; "
             f"{m['model']}; {m['seconds']} s" + (f"; ${m['cost']:.4f}" if m.get("cost") is not None else "")
-            + ("; the diff was cut at 40k characters" if m.get("diff_cut") else "") + ").")
+            + read + ").")
+    if m.get("part_errors"):
+        head += " INCOMPLETE: no answer for " + "; ".join(f"part {k} ({e})" for k, e in m["part_errors"].items()) + "."
+    if m.get("not_read"):
+        head += (f" INCOMPLETE: past {MAX_PARTS} parts, not read: {', '.join(m['not_read'])}; review those files apart.")
     if missing:
         head += (f" INCOMPLETE: no answer for {', '.join(missing)} (missing, refused or invalid), which is not a no; "
                  "those questions were not checked.")
     if not r["flagged"]:
-        if missing:
+        if missing or m.get("not_read") or m.get("part_errors"):
             return head + "\n"
         return head + " Nothing to look at from these four; they don't cover awaits, guards or logic.\n"
     lines = [head, "A yes is a reason to look, not a finding. For each:"]
     for f in r["flagged"]:
-        lines.append(f"- {f['id']} (p={f['p']}): {f['question']}\n  Look: {f['look']}")
+        where = f", part {', '.join(map(str, f['parts']))} of {parts}" if parts and f.get("parts") else ""
+        lines.append(f"- {f['id']} (p={f['p']}{where}): {f['question']}\n  Look: {f['look']}")
     return "\n".join(lines) + "\n"
 
 
