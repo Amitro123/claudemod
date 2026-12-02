@@ -32,10 +32,19 @@ for cand in (HERE, HERE.parent.parent / "distill" / "scripts"):
         break
 import transcript as T  # noqa: E402
 
+# "At most 25 tool calls per case" is a budget too, with no word "budget" in it (the inspector's reader briefs).
+AT_MOST_RE = re.compile(r"\bat most\s+(\d+)\s*(tool[ -]?calls?|calls?|turns?|steps?)\b", re.I)
+# A brief that only points at a file: the inspector's plan.py writes each agent's brief this way.
+POINTER_RE = re.compile(r"\A\s*(?:read|open)\s+(\S+?)\s+and\s+follow\s+(?:it|its instructions)\.?\s*\Z", re.I)
+NUMBERED_LINE_RE = re.compile(r"^\s*\d+(?:\t|\u2192)", re.M)
 BUDGET_RE = re.compile(r"\bbudget\b\s*[:=]?\s*(?:of\s+|is\s+|about\s+|at most\s+)?(\d+)\s*(tool[ -]?calls?|calls?|turns?|steps?)", re.I)
 READ_ONLY_RE = re.compile(r"read[- ]only|change nothing|do not (?:modify|change|edit|write to the repo)|don't (?:modify|change|edit)|"
                           r"report findings only|no changes to (?:the )?(?:repo|repository|files)", re.I)
 PATH_RE = re.compile(r"(?<![\w<>{}/.-])((?:[A-Za-z]:[\\/]|/|\.{1,2}/|~/)?[\w.\-]+(?:[\\/][\w.\-]+)*\.(?:json|md|txt|csv|ya?ml|html|jsonl|log))\b")
+# An output named as a field anywhere in a line ("Card: <path>.", "Sweep file: <path>", "Verdict file: <path>"), the way
+# the inspector's plan.py names them. An input named the same way (Dossier:, Brief:) is not one.
+DELIVER_FIELD_RE = re.compile(r"\b(?:card|(?:sweep|verdict|report|output|result|case)\s+file)\s*:\s*"
+                              r"((?:[A-Za-z]:[\\/]|/|\.{1,2}/|~/)?[\w.\-]+(?:[\\/][\w.\-]+)*\.(?:json|md|txt|csv|ya?ml|html|jsonl|log))\b", re.I)
 DELIVER_LINE_RE = re.compile(r"^\s*(?:deliverables?|report file|output file|outputs?)\s*:", re.I)
 WRITE_PATH_RE = re.compile(r"\b(?:write|save|create)\s+(?:it\s+|them\s+)?(?:to\s+|into\s+|in\s+|as\s+|the\s+file\s+|a\s+file\s+)?"
                            r"((?:[A-Za-z]:[\\/]|/|\.{1,2}/|~/)?[\w.\-]+(?:[\\/][\w.\-]+)*\.(?:json|md|txt|csv|ya?ml|html|jsonl|log))\b", re.I)
@@ -110,13 +119,14 @@ def first_line(s: str) -> str:
 
 def brief_terms(prompt: str) -> dict:
     budget = None
-    m = BUDGET_RE.search(prompt)
+    m = BUDGET_RE.search(prompt) or AT_MOST_RE.search(prompt)
     if m:
         unit = m.group(2).lower()
         budget = {"n": int(m.group(1)), "unit": "turns" if unit.startswith("turn") else "tool calls"}
     deliverables = []
     for ln in prompt.splitlines():
         found = PATH_RE.findall(ln) if DELIVER_LINE_RE.match(ln) else [m.group(1) for m in WRITE_PATH_RE.finditer(ln)]
+        found += [m.group(1) for m in DELIVER_FIELD_RE.finditer(ln)]
         for p in found:
             if p not in deliverables and not re.search(r"[<>{}*]", p):
                 deliverables.append(p)
@@ -175,9 +185,24 @@ def is_scratch(p: str, cwd: Path | None = None) -> bool:
     return "/scratchpad/" in low or "/.inspector-run/" in low
 
 
+def followed_brief(a: T.AgentRun, cwd: Path) -> tuple[str, str | None]:
+    """The brief the agent worked from, and the file it came from. A prompt that only says `Read <file> and follow it`
+    is a pointer: when the agent's first call read that file, the brief is what that read returned (as the agent saw
+    it, not the file as it is now), without the Read tool's line numbers. Otherwise the prompt itself (retro of
+    2026-12-01, R3: 13 of 13 inspector agents were audited against the pointer line and got "no budget")."""
+    m = POINTER_RE.match(a.prompt or "")
+    first = next((c for c in a.calls if c.tool != "SubagentHandback"), None)
+    if not m or first is None or first.tool != "Read" or first.ok is False or not first.result:
+        return a.prompt, None
+    if not same_path(str(first.input.get("file_path") or ""), resolve(m.group(1), cwd), cwd):
+        return a.prompt, None
+    return NUMBERED_LINE_RE.sub("", first.result), m.group(1)
+
+
 def audit_run(a: T.AgentRun, cwd: Path, ctx: dict | None = None) -> dict:
     ctx = ctx or {}
-    terms = brief_terms(a.prompt)
+    brief, brief_file = followed_brief(a, cwd)
+    terms = brief_terms(brief)
     calls = a.work_calls
     has_transcript = bool(a.calls)
     failed = [c for c in calls if c.ok is False]
@@ -235,7 +260,7 @@ def audit_run(a: T.AgentRun, cwd: Path, ctx: dict | None = None) -> dict:
         flags.append("no transcript: only the brief and report")
     causes = {k: [] for k in CAUSES}
     checks = {"budget": bool(b), "numbered_asks": len(terms["asks"]) >= 1, "deliverable_paths": bool(terms["deliverables"]),
-              "context": bool(CONTEXT_RE.search(a.prompt)), "rules": bool(RULES_RE.search(a.prompt))}
+              "context": bool(CONTEXT_RE.search(brief)), "rules": bool(RULES_RE.search(brief))}
     if not checks["budget"]:
         causes["brief"].append("brief has no budget (tool calls): nothing to hold the agent to, and no cap to measure against")
     rediscovered = sorted({norm_call(c) for c in calls if c.tool in DISCOVERY_TOOLS and norm_call(c) in ctx.get("main_before", set())})
@@ -272,7 +297,7 @@ def audit_run(a: T.AgentRun, cwd: Path, ctx: dict | None = None) -> dict:
     cmds = [(i, str(c.input.get("command", ""))) for i, c in enumerate(calls) if c.tool in DISCOVERY_TOOLS]
     board_reads = [i for i, cmd in cmds if BOARD_GET_RE.search(cmd)]
     board_writes = [i for i, cmd in cmds if BOARD_ADD_RE.search(cmd)]
-    brief_names_board = bool(re.search(r"^\s*board\s*:", a.prompt, re.I | re.M))
+    brief_names_board = bool(re.search(r"^\s*board\s*:", brief, re.I | re.M))
     facts = ctx.get("board_facts") or []
     first_fact = min((f.get("ts", "") for f in facts), default=None)
     started_with_board = bool(first_fact and a.launched and (T.seconds_between(first_fact, a.launched) or 0) >= 0)
@@ -305,13 +330,13 @@ def audit_run(a: T.AgentRun, cwd: Path, ctx: dict | None = None) -> dict:
     return {
         "agent": (a.agent_id or a.call_id) + (f"#{a.dispatch}" if a.dispatches > 1 else ""), "agent_id": a.agent_id,
         "dispatch": f"{a.dispatch} of {a.dispatches}" if a.dispatches > 1 else None,
-        "brief_label": brief_label(a.prompt), "refused_writes": refused_writes, "type": a.subagent_type, "model": a.model, "description": a.description,
+        "brief_label": brief_label(brief), "brief_file": brief_file, "refused_writes": refused_writes, "type": a.subagent_type, "model": a.model, "description": a.description,
         "source": ("transcript" if has_transcript else "brief and report only") + (", started by a plugin" if a.started_by == "plugin" else ""),
         "calls": measured, "failed": len(failed), "failed_calls": [f"{c.tool}: {c.brief()} -> {first_line(c.result)}" for c in failed][:10],
         "loops": loops, "minutes": round(s / 60, 1) if (s := T.seconds_between(a.start, a.end)) else None,
         "budget": b, "read_only": terms["read_only"], "deliverables": deliver, "writes": writes, "mutating": mutating,
         "self_reported_calls": claimed, "host_reported_calls": a.reported_tool_uses,
-        "asks": terms["asks"], "brief": a.prompt, "report": a.report,
+        "asks": terms["asks"], "brief": brief, "report": a.report,
         "steps": [f"{c.tool}: {c.brief(120)}" + ("" if c.ok is not False else "  [failed]") for c in calls][:60],
         "flags": flags, "causes": causes, "brief_checks": checks, "skill": ctx.get("skill"),
         "failure_rate": round(fail_rate, 2), "discovery": sorted({norm_call(c) for c in calls if c.tool in SHELL_TOOLS

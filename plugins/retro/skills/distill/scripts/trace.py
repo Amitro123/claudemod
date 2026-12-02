@@ -21,7 +21,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import transcript as T  # noqa: E402
 
-BLOCK_RE = re.compile(r"\b(blocked|denied|not allowed|permission|refused|rejected by|requires approval)\b", re.I)
+# "classifier gave no verdict": the host's safety check couldn't judge the call, the host not deciding, not a failed
+# command (retro of 2026-12-01, R6: 8 such calls were counted as failures only).
+BLOCK_RE = re.compile(r"\b(blocked|denied|not allowed|permission|refused|rejected by|requires approval|classifier gave no verdict)\b", re.I)
 # A call the host reported as done is a refusal only when its first line says so where a refusal is written: at its
 # end (`cat: /x: Permission denied`, `... (publickey).`, git's `returned error: 403`) or at its start after an optional
 # `program: ` prefix (`request blocked: ...`, `HTTP 403: ...`, `Permission to o/r.git denied ...`, Claude Code's
