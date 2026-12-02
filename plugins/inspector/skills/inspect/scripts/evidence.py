@@ -178,8 +178,11 @@ class phase:
 
 # Output a script parses is never coloured, whatever the user's `color.*` says: `-c` outranks every config file
 # and GIT_CONFIG_*. The command-specific keys are listed because each overrides `color.ui`.
+# core.quotepath=off: a non-ASCII file name comes back as itself, not C-quoted, in every listing (numstat, name-only,
+# grep). A name with a quote, a backslash or a control character is still quoted: diff_header_path reads those.
 PLAIN_GIT = ["-c", "color.ui=false", "-c", "color.diff=false", "-c", "color.grep=false", "-c", "color.branch=false",
-             "-c", "color.status=false", "-c", "color.showBranch=false", "-c", "color.interactive=false"]
+             "-c", "color.status=false", "-c", "color.showBranch=false", "-c", "color.interactive=false",
+             "-c", "core.quotepath=off"]
 
 
 def git(repo: str, *args: str, ok_codes=(0,)) -> str:
@@ -386,6 +389,7 @@ def fill_all_changes(repo: str, units: list[Unit], roots: set[str], ref: str, n:
             if "\t" not in line:
                 continue
             a, d, path = line.split("\t", 2)
+            path = diff_header_path(path)       # a quoted name (a quote, a backslash): the path itself
             if " => " in path:
                 path = re.sub(r"\{[^}]* => ([^}]*)\}", r"\1", path).split(" => ")[-1].replace("//", "/")
             ins, dele = (int(a) if a != "-" else 0), (int(d) if d != "-" else 0)
@@ -881,6 +885,33 @@ def term_hits(repo: str, rev: str, terms: list[str], only: set[str] | None = Non
     return res
 
 
+_GIT_ESC = {"a": "\a", "b": "\b", "t": "\t", "n": "\n", "v": "\v", "f": "\f", "r": "\r", '"': '"', "\\": "\\"}
+
+
+def diff_header_path(s: str) -> str:
+    """A path as git prints it after `--- ` or `+++ `: plain, with a tab after it when it holds a space, or C-quoted
+    with octal bytes for a non-ASCII byte, a quote, a backslash or a control character (core.quotepath). Back to the
+    path itself, its `a/` or `b/` kept. The same reading as the auditor's scan.py `unquote_path`."""
+    s = s.rstrip("\t")
+    if not (len(s) >= 2 and s.startswith('"') and s.endswith('"')):
+        return s
+    out, i, body = bytearray(), 0, s[1:-1]
+    while i < len(body):
+        ch = body[i]
+        if ch == "\\" and i + 1 < len(body):
+            nxt = body[i + 1]
+            if nxt in "01234567" and re.fullmatch(r"[0-7]{3}", body[i + 1:i + 4]):
+                out.append(int(body[i + 1:i + 4], 8))
+                i += 4
+                continue
+            out += _GIT_ESC.get(nxt, nxt).encode("utf-8")
+            i += 2
+            continue
+        out += ch.encode("utf-8")
+        i += 1
+    return out.decode("utf-8", errors="replace")
+
+
 def doc_removals(repo: str, u: Unit) -> tuple[Counter, dict[str, list[str]]]:
     """What this unit's diff removed from instruction/doc files that still exist: term -> times, term -> files it was
     removed from. A deleted file is a removal of the file, not a change of vocabulary."""
@@ -893,7 +924,9 @@ def doc_removals(repo: str, u: Unit) -> tuple[Counter, dict[str, list[str]]]:
     path = None
     for ln in diff.splitlines():
         if ln.startswith("+++ "):
-            path = ln[6:] if ln.startswith("+++ b/") else None
+            # A name git quotes or ends with a tab (2026-12-01 sweep): it was skipped, and its removed terms never counted.
+            target = diff_header_path(ln[4:])
+            path = target[2:] if target.startswith("b/") else None
         elif ln.startswith("-") and not ln.startswith("--- ") and path:
             for t in design_terms(ln[1:]):
                 counts[t] += 1
@@ -1956,7 +1989,7 @@ def dossier(repo: str, u: dict, owner_sha: dict[str, str], diff_lines: int = 60,
         except RuntimeError:
             shown = {}
     for c in u["commits"]:
-        if path and not any(inside(f) for f in git(repo, "show", "--name-only", "--format=", c["sha"]).splitlines()):
+        if path and not any(inside(f) for f in map(diff_header_path, git(repo, "show", "--name-only", "--format=", c["sha"]).splitlines())):
             continue
         if not c.get("is_fix"):
             L.append(f"- {c['sha'][:8]} {c['subject']}  (not a fix commit)")

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Fixed (2026-12-01 sweep after the factory's `linesByFile`, #230): the collector read file names from `git log --numstat` and `git show --name-only` as git prints them, so a name with a non-ASCII byte or a quote stayed C-quoted (`"skills/\327\240.../SKILL.md"`) in every unit's files, and `doc_removals` read only `+++ b/<path>`, so the terms such a doc removed were never counted and the design change went unreported. `core.quotepath=off` joins the plain-git settings, and `diff_header_path` reads what git still quotes (a quote, a backslash, a control character) and the tab after a name with a space.
 ## 0.10.0 (2026-12-02)
 
 The audit moved to a plugin of its own, auditor (`/auditor:audit`: breaking for anyone who used `/inspector:audit`). The paid eval runners and the release gate fail closed, saved evidence and board records are checked against their schema, a parallel run's agents get the run's `--path`, the project's CI test commands and the label vocabulary, and a test holds every path the instructions name to exist.

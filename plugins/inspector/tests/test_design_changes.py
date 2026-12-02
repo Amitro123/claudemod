@@ -129,3 +129,30 @@ def test_terms_are_words_hyphenated_and_numbered_without_stop_words() -> None:
     got = evidence.design_terms("A 4-tier system, see https://x.io/a-b-c for Tier 4 and the 3 levels (2026-11-06).")
     assert got[:2] == ["4-tier", "tier 4"] and "system" in got and "levels" in got
     assert "the 3" not in got and "2026-11-06" not in got and "see" not in got and "for" not in got
+
+
+# ---- a doc whose name git quotes (the 2026-12-01 sweep after the factory's linesByFile fix, #230) ---------------
+# doc_removals read the diff's `+++ b/<path>` only. Git ends a name holding a space with a tab, and C-quotes one
+# holding a non-ASCII byte or a quote (`+++ "b/\327\240..."`): the first kept the tab in the label, the second set no
+# path, so the terms that doc removed were never counted and the design change went unreported.
+# (the skill folder, why)
+QUOTED = [
+    ("skills/router", "control: a plain name"),
+    ("skills/my router", "a space: git ends the name with a tab"),
+    ("skills/נתב", "a non-ASCII name: git C-quotes it with octal bytes"),
+    ('skills/qu"ote', "a quote: git C-quotes it with an escaped quote"),
+]
+
+
+import pytest  # noqa: E402
+
+
+@pytest.mark.parametrize("folder,why", QUOTED, ids=[q[1] for q in QUOTED])
+def test_a_doc_git_quotes_still_counts(tmp_path: Path, folder: str, why: str) -> None:
+    r = new_repo(tmp_path / "r")
+    skill = f"{folder}/SKILL.md"
+    commit(r, {"README.md": "# demo\n", skill: OLD, "templates/global.CLAUDE.md": TEMPLATE}, "Add router")
+    merge_pr(r, 1, "levels", [({skill: NEW}, "Move the router to three levels")], "Refactor the router to three levels")
+    got = {e["term"]: e for e in design(r)}
+    assert "4-tier" in got, (why, sorted(got))
+    assert got["4-tier"]["removed_from"] == [skill], why
