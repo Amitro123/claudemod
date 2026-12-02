@@ -66,6 +66,7 @@ Each rule is marked:
 - **[review] What a reviewer didn't check stays open.** A NOT CHECKED item that touches the change is checked,
   turned into a test, or listed in `docs/open-items.md`. The factory records its own reviewers' items in
   `.factory/not-checked.jsonl` [CI-tested], but deciding what happens to each is review.
-- **[review] No session links.** Commit messages and PR descriptions in this public repository carry no
-  `Claude-Session:` line and no `claude.ai/code/session_` link. The factory takes them out of its own builder's
-  commits [CI-tested]; any other commit is the author's to check.
+- **[CI] No session links.** Commit messages and PR descriptions in this public repository carry no
+  `Claude-Session:` line and no `claude.ai/code/session_` link. `hygiene.yml` runs `tools/no_session_links.py` on
+  every pull request (its commits and its description); the factory also takes them out of its own builder's
+  commits [CI-tested].
