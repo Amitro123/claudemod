@@ -88,6 +88,12 @@ with the same defect. One PR for the related fixes; a finding in another compone
   before the first push, and run every suite that holds a copy.
 - A stacked PR's diff shows the PR below it → its base is still that PR's branch → after each merge, retarget the
   next one to `main` (`gh api -X PATCH …/pulls/<n> -f base=main`) and fix the "stacked on" line in its body.
+- A table row that creates a file named with `" < > : | ? *` fails pytest-windows (WinError 123) → Windows forbids
+  those characters in a file name → mark that row `skipif(os.name == "nt")`, as auditor's `test_audit.py`
+  (`NOT_ON_WINDOWS`) does; keep the space and non-ASCII rows, which Windows allows.
+- A loop that merges `main` into several branches reports a conflict in every one → the first conflict left the
+  index unresolved and each later `git checkout` failed → `git checkout $b || break`, and stop at the first conflict
+  the loop can't resolve.
 - Two open PRs conflict only in the premerge eval table → both appended a row → keep both rows (or `merge=union`, PR #204).
 
 ## Output
