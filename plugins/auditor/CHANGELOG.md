@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.1.1 (2026-12-02)
+
+The table refuses a row holding a compound key name (`SECRET_KEY=`, `SESSION_KEY=`, `ENCRYPTION_KEY=`, `SIGNING_KEY=`) instead of printing its value.
+
 - Fixed: the table took a row holding `SECRET_KEY=<value>`, `SESSION_KEY=`, `ENCRYPTION_KEY=` or `SIGNING_KEY=` and printed the value: the masker it shares with the inspector (`scripts/decide.py`, a byte copy) didn't know those names. It refuses such a row now.
 
 ## 0.1.0 (2026-12-01)
