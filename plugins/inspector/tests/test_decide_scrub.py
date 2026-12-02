@@ -86,6 +86,14 @@ MASKED = [
     ("env assignment, quote cut off by a limit: masked to the end of the line", "DB_PASSWORD='a b c\nnext line", "DB_PASSWORD=[token]\nnext line"),
     ("env assignment, unterminated at the end of the text", 'API_KEY="a b', "API_KEY=[token]"),
     ("env assignment inside JSON text, escaped quotes", r'{"cmd": "DB_PASSWORD=\"a b\" run"}', '{"cmd": "DB_PASSWORD=[token] run"}'),
+    # Inspector lead L7 (2026-12-01) swept: a compound key name, not only a name ending in the keyword. Values with no
+    # token shape, so only the env rule can mask them.
+    ("env: SECRET_KEY (Django, Flask)", "export SECRET_KEY=plainvalue42", "export SECRET_KEY=[token]"),
+    ("env: SESSION_KEY", "SESSION_KEY=plainvalue42 run", "SESSION_KEY=[token] run"),
+    ("env: ENCRYPTION_KEY", "ENCRYPTION_KEY=plainvalue42", "ENCRYPTION_KEY=[token]"),
+    ("env: SIGNING_KEY", "SIGNING_KEY=plainvalue42", "SIGNING_KEY=[token]"),
+    ("env: a prefix before SECRET_KEY", "STRIPE_SECRET_KEY=plainvalue42", "STRIPE_SECRET_KEY=[token]"),
+    ("env: SESSIONKEY without the underscore", "APP_SESSIONKEY=plainvalue42", "APP_SESSIONKEY=[token]"),
     ("lowercase bearer", "curl -H bearer abcdefghijklmnopqrstuvwx url", "curl -H bearer [token] url"),
     ("upper-case BEARER", "BEARER abcdefghijklmnopqrstuvwx", "BEARER [token]"),
     ("x-api-key header, lowercase, in a curl line", "curl -H 'x-api-key: abc123def456' u", "curl -H 'x-api-key: [token]' u"),
@@ -160,6 +168,8 @@ MASKED = [
 
 # Text a reader needs: it must come out byte for byte. Each row names the neighbour a pattern could swallow.
 UNCHANGED = [
+    ("a _KEY that holds no secret: PRIMARY_KEY, SORT_KEY", "PRIMARY_KEY=id SORT_KEY=createdAt"),
+    ("CACHE_KEY: a key name, not a secret", "CACHE_KEY=users_all"),
     ("git push -u is not curl -u", "git push -u origin main"),
     ("sudo -u user has no colon", "sudo -u bob make install"),
     ("a commit hash", "revert a1b2c3d4e5f6a7b8c9d0a1b2c3d4e5f6a7b8c9d0"),

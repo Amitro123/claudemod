@@ -3,6 +3,8 @@
 ## Unreleased
 
 - Changed (retro of 2026-12-01, R2): `premerge.py` reads a diff over 40k characters in parts of whole files (at most 8 requests) instead of cutting it: a question is yes when any part says yes, with the parts named, and unanswered when any part left it unanswered. Only a file alone over 40k is still cut, and the output names it; files past 8 parts are named as not read. The #227 diff (120k) reads in 4 parts in one command, where it took three hand-made parts.
+- Fixed (lead L7 of the 2026-12-01 factory run, swept): `decide.py`'s masker left a compound key name whole (`SECRET_KEY=`, `SESSION_KEY=`, `ENCRYPTION_KEY=`, `SIGNING_KEY=`): it reached the decision model's request, and the auditor's table, which uses the same masker, printed it. `ENV_SECRET_RE` takes `(SECRET|SESSION|ENCRYPTION|SIGNING)_?KEY`; a bare `_KEY` (`PRIMARY_KEY=`) stays.
+
 ## 0.10.0 (2026-12-02)
 
 The audit moved to a plugin of its own, auditor (`/auditor:audit`: breaking for anyone who used `/inspector:audit`). The paid eval runners and the release gate fail closed, saved evidence and board records are checked against their schema, a parallel run's agents get the run's `--path`, the project's CI test commands and the label vocabulary, and a test holds every path the instructions name to exist.
@@ -132,6 +134,7 @@ The audit's secret scan holds under any git settings and history shape (merges, 
   - A router's per-prompt work budget denied the collector in the main conversation, and a worker ran it instead and summarized its output. When a hook's work budget denies a script step, the step is now repeated in the main conversation.
   - With `OPENROUTER_API_KEY` set, the collector now runs with `--decision-model`. Without the key, it never asks for one.
 - Fixed: `plan.py --claim` printed "taken" (exit 3) and "still holds" (exit 4) on stderr, so a host that shows a nonzero exit as Failed showed "No output captured" beside it. The same run showed a reader with 6 of 13 calls "Failed", all of them ordinary claims. The reason now prints on stdout every time.
+
 ## 0.8.0 (2026-11-15)
 
 - Fixed (2026-11-14 recheck): `premerge.py` called an incomplete reply a clean check. `decide.parse` leaves out missing, refused and invalid answers, but the report said "0 of 4 questions answered yes. Nothing to look at" even when nothing had been answered.
