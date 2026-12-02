@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.11.0 (2026-12-02)
+
+The pre-merge check reads a diff over 40k characters in parts of whole files instead of cutting it; every agent of a parallel run is given a tool-call budget; compound key names (`SECRET_KEY=`, `SESSION_KEY=`) are masked; file names git quotes are read as the names they are.
+
 - Changed (retro of 2026-12-01, found by #236's audit fix): the brief-writer, docs-checker and verifier prompts `plan.py` writes name a tool-call budget (15, 10 and 25: ceilings above one measured run, not a measurement); 6 of a run's 13 agents had none. Every prompt of a parallel run now names one, which a test holds.
 - Changed (retro of 2026-12-01, R2): `premerge.py` reads a diff over 40k characters in parts of whole files (at most 8 requests) instead of cutting it: a question is yes when any part says yes, with the parts named, and unanswered when any part left it unanswered. Only a file alone over 40k is still cut, and the output names it; files past 8 parts are named as not read. The #227 diff (120k) reads in 4 parts in one command, where it took three hand-made parts.
 - Fixed (2026-12-01 sweep after the factory's `linesByFile`, #230): the collector read file names from `git log --numstat` and `git show --name-only` as git prints them, so a name with a non-ASCII byte or a quote stayed C-quoted (`"skills/\327\240.../SKILL.md"`) in every unit's files, and `doc_removals` read only `+++ b/<path>`, so the terms such a doc removed were never counted and the design change went unreported. `core.quotepath=off` joins the plain-git settings, and `diff_header_path` reads what git still quotes (a quote, a backslash, a control character) and the tab after a name with a space.
