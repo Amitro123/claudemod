@@ -130,4 +130,5 @@ those the guard is a test that covers the whole family (the route guard's corpus
 | 2026-12-01 | factory: four parsers read the shapes their input really takes (inspector leads L1 L5 L12 L17 on plugins/factory) | none (4 of 4 answered; typesafe/jev-1.13, $0.0003; run on ca09ca6) | — |
 | 2026-12-02 | release: inspector 0.10.0, retro 0.4.0, factory 0.28.1, brain-hud 0.6.14 | none (4 of 4 answered; typesafe/jev-1.13, $0.0002; run on 3d668bf) | — |
 | 2026-12-02 | retro: the audit reads the brief an agent was pointed at; a classifier with no verdict is blocked (retro R3, R6) | none (4 of 4 answered; typesafe/jev-1.13, $0.0003; run on 8a3e8aa) | — |
+| 2026-12-02 | inspector: file names git quotes are read as the names they are (sweep after #230) | none (4 of 4 answered; typesafe/jev-1.13, $0.0001; run on 457fe03) | — |
 | 2026-12-02 | inspector, auditor: compound key names (SECRET_KEY=, SESSION_KEY=) are masked (L7 swept into decide.py) | none (4 of 4 answered; typesafe/jev-1.13, $0.0001; run on 913ad21) | — |
