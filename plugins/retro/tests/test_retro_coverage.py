@@ -11,6 +11,8 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
+# The version the outputs name, read where they read it: a release bump must not break these tests.
+VERSION = json.loads((ROOT / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))["version"]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(ROOT / "skills" / "distill" / "scripts"))
 sys.path.insert(0, str(ROOT / "skills" / "agent-audit" / "scripts"))
@@ -185,7 +187,7 @@ def test_audit_header_has_coverage_provenance_and_counts_label(tmp_path):
     out = subprocess.run([sys.executable, str(ROOT / "skills" / "agent-audit" / "scripts" / "agents.py"), str(path)],
                          capture_output=True, text=True, encoding="utf-8")
     assert out.returncode == 0, out.stderr
-    assert "retro 0.3.0 (content " in out.stdout
+    assert f"retro {VERSION} (content " in out.stdout
     assert "sub-agent transcripts 2 of 3" in out.stdout and "skipped lines: 1" in out.stdout
     assert "counts: calls, failed and failure rate are exact" in out.stdout
     data = json.loads(subprocess.run([sys.executable, str(ROOT / "skills" / "agent-audit" / "scripts" / "agents.py"), str(path), "--json"],
@@ -199,7 +201,7 @@ def test_provenance_names_the_version_and_changes_with_a_script(tmp_path):
     (copy / ".claude-plugin").mkdir()
     shutil.copy(ROOT / ".claude-plugin" / "plugin.json", copy / ".claude-plugin" / "plugin.json")
     first = T.provenance(copy)
-    assert first.startswith("retro 0.3.0 (content ") and len(first.split("content ")[1].rstrip(")")) == 12
+    assert first.startswith(f"retro {VERSION} (content ") and len(first.split("content ")[1].rstrip(")")) == 12
     assert T.provenance(copy) == first
     script = copy / "skills" / "distill" / "scripts" / "trace.py"
     script.write_text(script.read_text(encoding="utf-8") + "\n# edited\n", encoding="utf-8")

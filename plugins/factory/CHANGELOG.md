@@ -4,6 +4,10 @@ Earlier releases are described in the repository README.
 
 ## Unreleased
 
+## 0.28.1 (2026-12-02)
+
+Four parsers read the shapes their input really takes: file names git quotes or ends with a tab (UI reviewers for a `.tsx` named with a space or in Hebrew), dependency lists, "don't push" in its common forms, and a FIXED ruling in the approver's prompt.
+
 - Fixed (inspector run on plugins/factory, 2026-12-01, four verified leads), each a parser that read one shape of its input:
   - `linesByFile` (`hooks/intake.ts`) took git's diff-header names as written: a name with a space keeps git's trailing tab, and a name with a non-ASCII byte, a quote or a tab is C-quoted. A JSX `.tsx` named `my comp.tsx` or in Hebrew counted as logic, so the UI reviewers were not routed. `gitName` decodes them back to the names `--name-status -z` gives (tested on output git 2.43 printed).
   - `parseTasks` read a dependency list only as `(needs 1, 2)` or one trailing `and N`: `(needs 1 and 2 and 3)`, `(needs 1 & 2 & 3)`, `(needs: 1)`, `(needs #1)` and `(depends on 1)` lost their dependencies and kept the clause in the title.
