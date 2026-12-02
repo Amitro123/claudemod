@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Fixed (lead L7 of the 2026-12-01 factory run, swept): `decide.py`'s masker left a compound key name whole (`SECRET_KEY=`, `SESSION_KEY=`, `ENCRYPTION_KEY=`, `SIGNING_KEY=`): it reached the decision model's request, and the auditor's table, which uses the same masker, printed it. `ENV_SECRET_RE` takes `(SECRET|SESSION|ENCRYPTION|SIGNING)_?KEY`; a bare `_KEY` (`PRIMARY_KEY=`) stays.
 ## 0.10.0 (2026-12-02)
 
 The audit moved to a plugin of its own, auditor (`/auditor:audit`: breaking for anyone who used `/inspector:audit`). The paid eval runners and the release gate fail closed, saved evidence and board records are checked against their schema, a parallel run's agents get the run's `--path`, the project's CI test commands and the label vocabulary, and a test holds every path the instructions name to exist.
