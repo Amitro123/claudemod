@@ -53,8 +53,9 @@ with the same defect. One PR for the related fixes; a finding in another compone
    (factory, inspector, retro); a mod without one gets the entry in the PR only.
 9. **Commit, then pre-merge**: `python3 plugins/inspector/skills/inspect/scripts/premerge.py --repo . --base origin/main --title "<PR title>"`,
    then its row in `plugins/inspector/evals/premerge/README.md` (flag, worth changing?, `run on <sha>`), commit,
-   push. If it prints `the diff was cut at 40k characters`, the PR says which part it read and the rest gets its own
-   review.
+   push. A diff over 40k is read in parts of whole files (`read in N parts`), with no splitting by hand. It still
+   prints `the diff was cut at 40k characters` when one file alone is over 40k: the PR says which file was cut, and
+   that file gets its own review.
 10. **PR, as a draft** (`gh api repos/<owner>/<name>/pulls -F draft=true …`) with the sections of
     `references/pr-body.md`, then the pre-merge output as a comment, unchanged. GitHub refuses to merge a draft, so a
     review's fixes can't be left behind by an early merge (#203). Done: the PR link and the comment link.
