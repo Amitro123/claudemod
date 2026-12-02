@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.4.0 (2026-12-02)
+
+`mask()` hides a user name in every home-path form a transcript carries (a name with a space, WSL), and the skill lint checks the same forms; the board refuses a record missing a field; the digest and the audit say how much of the run they cover and label each count exact or approx.
+
 - Fixed (inspector run of 2026-12-01, lead L27): `mask()` kept part of a user name in a home path. `C:/Users/Jane Doe/proj` became `C:/Users/[user] Doe/proj`, WSL's `/mnt/c/Users/jdoe` and the `\\wsl$\<distro>\home\<name>` and `\\wsl.localhost\...` forms were not masked at all. `HOME_RE` takes a name of up to three space-separated words when a path separator follows it (bounded: prose after a home path stays, and the scan stays linear), and the WSL forms. `lint_skill.py`'s private-data check used its own narrower copy, which also missed `/home/<name>` and `C:/Users/<name>`: it now uses `HOME_RE`, counting a match only when the name starts with a letter or digit.
 - Fixed: the digest reported `0 failed (exact)` for a session whose Bash calls printed 51 and 58 failing tests, a `NameError` and an `AssertionError`, because a call piped through `tail` exits 0 and the digest read only the tool's `is_error`. A shell call whose output shows a failure (pytest's summary and short-summary lines, a Python traceback, npm, go test, tsc) is now listed under Failures as `output shows a failure (approx; the call exited 0)`, counted in `stats.output_failures` and in the header apart from the exact count. Read and Grep results are never read this way. On the session that found it: 0 -> 13. Fixtures are real pytest and CPython output.
 - Fixed: "Tried 3+ times" counted twelve `sed -n` calls with different ranges as a retry. Reading commands (`sed`, `grep`, `rg`, `cat`, `head`, `ls`, `find`, read-only `git` subcommands) are left out of that list; the exact-repeat list is unchanged.

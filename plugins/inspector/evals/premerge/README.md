@@ -128,3 +128,4 @@ those the guard is a test that covers the whole family (the route guard's corpus
 | 2026-12-01 | retro: a user name in a home path is masked in every form a transcript carries it (inspector lead L27) | none (4 of 4 answered; typesafe/jev-1.13, $0.0002; run on 685cd0c) | — |
 | 2026-12-01 | brain-hud: compound key names (SECRET_KEY=, PRIVATE_KEY=, SESSION_KEY=) are redacted (inspector lead L7) | none (4 of 4 answered; typesafe/jev-1.13, $0.0001; run on f3dfd54) | — |
 | 2026-12-01 | factory: four parsers read the shapes their input really takes (inspector leads L1 L5 L12 L17 on plugins/factory) | none (4 of 4 answered; typesafe/jev-1.13, $0.0003; run on ca09ca6) | — |
+| 2026-12-02 | release: inspector 0.10.0, retro 0.4.0, factory 0.28.1, brain-hud 0.6.14 | none (4 of 4 answered; typesafe/jev-1.13, $0.0002; run on 3d668bf) | — |

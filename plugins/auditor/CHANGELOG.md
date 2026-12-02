@@ -1,6 +1,6 @@
 # Auditor changelog
 
-## 0.1.0
+## 0.1.0 (2026-12-01)
 
 - Added: the audit, moved out of the inspector plugin (inspector 0.9.0's `/inspector:audit`) into a plugin of its own.
   The skill, its scripts (`context.py`, `scan.py`, `board.py`, `table.py`) and its two agents are unchanged apart from
