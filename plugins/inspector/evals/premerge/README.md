@@ -134,3 +134,4 @@ those the guard is a test that covers the whole family (the route guard's corpus
 | 2026-12-02 | retro: the audit reads the brief an agent was pointed at; a classifier with no verdict is blocked (retro R3, R6) | none (4 of 4 answered; typesafe/jev-1.13, $0.0003; run on 8a3e8aa) | — |
 | 2026-12-02 | inspector: file names git quotes are read as the names they are (sweep after #230) | none (4 of 4 answered; typesafe/jev-1.13, $0.0001; run on 457fe03) | — |
 | 2026-12-02 | inspector, auditor: compound key names (SECRET_KEY=, SESSION_KEY=) are masked (L7 swept into decide.py) | none (4 of 4 answered; typesafe/jev-1.13, $0.0001; run on 913ad21) | — |
+| 2026-12-02 | inspector: every agent of a parallel run is given a tool-call budget | none (4 of 4 answered; typesafe/jev-1.13, $0.0001; run on c0b36c1) | — |
