@@ -143,11 +143,13 @@ AWS_ASSIGN_RE = re.compile(r"""(?i)(\baws_(?:secret_access_key|session_token)[ \
 # `npm config set //registry/:_authToken VALUE` and the .npmrc line `//registry/:_authToken=VALUE` (also _auth, _password).
 NPM_AUTH_RE = re.compile(r"""(:_(?:authToken|auth|password)(?:[ \t]+|[ \t]*=[ \t]*))["']?[^\s"']+""")
 # An upper-case environment assignment whose name ends in TOKEN, SECRET, PASSWORD, API_KEY ...: `export GITHUB_TOKEN=x`.
+# A compound key name too (SECRET_KEY, SESSION_KEY, ENCRYPTION_KEY, SIGNING_KEY: lead L7 of 2026-12-01, swept); a bare
+# _KEY (PRIMARY_KEY, SORT_KEY) is not a secret and stays.
 # The name is at most 60 characters before the keyword and starts at a word edge, so the scan stays linear.
 # The value is a quoted string (either quote, optionally backslash-escaped as inside JSON text) or a run of non-space
 # characters. A quote cut off by a limit runs to the end of its line. Each alternative starts with a different character
 # and the quoted ones look at one character at a time, so each text has one way to match.
-ENV_SECRET_RE = re.compile(r"""(?<![A-Za-z0-9_])([A-Z0-9_]{0,60}(?:TOKEN|SECRET|PASSWORD|PASSWD|API_KEY|APIKEY|PRIVATE_KEY|SECRET_ACCESS_KEY)=)"""
+ENV_SECRET_RE = re.compile(r"""(?<![A-Za-z0-9_])([A-Z0-9_]{0,60}(?:TOKEN|SECRET|PASSWORD|PASSWD|API_KEY|APIKEY|PRIVATE_KEY|SECRET_ACCESS_KEY|(?:SECRET|SESSION|ENCRYPTION|SIGNING)_?KEY)=)"""
                            r"""(?:\\?"[^"\n]*(?:"|(?=\n)|\Z)|\\?'[^'\n]*(?:'|(?=\n)|\Z)|[^\s"']+)""")
 # `X-Api-Key: VALUE` or `X-Api-Key=VALUE` (spaces allowed around the sign) in any case, the name possibly quoted (JSON, a
 # curl -H argument).
