@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Changed (retro of 2026-12-01, R2): `premerge.py` reads a diff over 40k characters in parts of whole files (at most 8 requests) instead of cutting it: a question is yes when any part says yes, with the parts named, and unanswered when any part left it unanswered. Only a file alone over 40k is still cut, and the output names it; files past 8 parts are named as not read. The #227 diff (120k) reads in 4 parts in one command, where it took three hand-made parts.
 ## 0.10.0 (2026-12-02)
 
 The audit moved to a plugin of its own, auditor (`/auditor:audit`: breaking for anyone who used `/inspector:audit`). The paid eval runners and the release gate fail closed, saved evidence and board records are checked against their schema, a parallel run's agents get the run's `--path`, the project's CI test commands and the label vocabulary, and a test holds every path the instructions name to exist.
