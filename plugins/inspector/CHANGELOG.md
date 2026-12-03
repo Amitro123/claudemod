@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 0.11.2 (2026-12-03)
+
+A quoted `curl -u` credential with an escaped quote inside is masked whole.
+
+- Fixed: in `mask_secrets()`, a quoted `curl -u` credential ended at an escaped quote of its own kind, so `curl -u "alice:pa\"ss" url` showed `ss"` (the json.dumps form too). A backslash inside a quoted credential now escapes the next character; the plain quoted branches stay as the fallback (a sibling of the argument-list fix, found by the inspector run of 2026-12-03).
+
 ## 0.11.1 (2026-12-03)
 
 Masking: an argument-list curl credential holding the other quote character is hidden whole.

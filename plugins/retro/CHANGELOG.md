@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+## 0.4.3 (2026-12-03)
+
+Masking keeps an escaped quote inside a `curl -u` credential, a budget per any unit keeps its unit, and a digest names the other copies of a split session.
+
+- Fixed: `agents.py` kept a per-unit budget only for eight unit words, so the auditor's own verifier brief, "a budget of 2 calls per row", was read as 2 calls for the whole agent and a verifier checking 12 rows was "over budget". Any noun after "per", "for each" or "each" is the unit now (a plural taken to its singular); "per agent", "per run" and the like still mean the total (a sibling of #241, found by the inspector run of 2026-12-03).
+- Fixed: in `mask()`, a quoted `curl -u` credential ended at an escaped quote of its own kind, so `curl -u "alice:pa\"ss" url` showed `ss"` (the json.dumps form too). A backslash inside a quoted credential now escapes the next character; the plain quoted branches stay as the fallback (a sibling of the argument-list fix, found by the inspector run of 2026-12-03).
+- Fixed: only `--find` named the other copies of a session that spans project folders, so `--latest` or a path digested the largest copy with no word of the rest. The listing assumes that copy holds every step, which was seen on one real pair but is not documented. Every digest now carries a `note:` naming the other copies (lead 3 of the inspector run of 2026-12-03, a sibling of #244).
+
 ## 0.4.2 (2026-12-03)
 
 A session that changed folders is digested whole; per-case budgets judged per case; the argument-list masking fix.
