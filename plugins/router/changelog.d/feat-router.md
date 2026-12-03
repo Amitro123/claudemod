@@ -1,0 +1,1 @@
+- Added: the router mod. It suggests (never runs) `/inspector:inspect` when a prompt says something keeps breaking, `/factory` on a feature request, the pre-merge check after a pull request is opened, and `/retro:distill` after the fifth failed tool call. Each suggestion is context for the model, at most once per session.

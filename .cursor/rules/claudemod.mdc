@@ -1,0 +1,15 @@
+---
+description: When to suggest claudemod's tools (inspector, factory, pre-merge check, retro). Read when the user reports a bug that keeps coming back, asks for a new feature, has just opened a pull request, or the session has hit many failures.
+alwaysApply: false
+---
+
+# claudemod: which tool fits the moment
+
+Suggest the tool in one line; run it only if the user agrees. Suggest each one once per conversation.
+
+| When | Suggest |
+|---|---|
+| The user says something keeps breaking, asks why it broke again, or asks for a root cause or post-mortem ("למה זה שוב נשבר", "תחקור") | the inspector: `plugins/inspector/skills/inspect` (in Claude Code, `/inspector:inspect`); before changing a seam that has broken before, its recon mode |
+| The user asks for a new feature | the factory (Claude Code only: `/factory <feature>`) |
+| A pull request was just opened in this repository | `python3 plugins/inspector/skills/inspect/scripts/premerge.py --repo . --base origin/main --title "<PR title>"`, its output posted unchanged as a PR comment, and its row in `plugins/inspector/evals/premerge/rows/<YYYY-MM-DD>-<branch>.md` (CLAUDE.md) |
+| Five or more commands or tool calls have failed in this conversation | once the task is done, `plugins/retro/skills/distill` on this conversation's export (in Claude Code, `/retro:distill`) |
