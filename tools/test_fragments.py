@@ -143,3 +143,35 @@ def test_check_allows_a_line_removed_from_the_table(repo):
     git(repo, "add", "-A")
     git(repo, "commit", "-qm", "pr")
     assert F.check(repo, "main", "HEAD", "fix: typo") == []
+
+
+# ---- the folders outlive a collate (release #246) ----------------------------------------------------------------------
+# collate deleted every file in rows/; git keeps no empty folder, so a clean checkout of the release had no rows/ and
+# test_doc_paths_exist failed on the docs that name it (CI only: the local checkout kept the empty folder). Each
+# folder holds a README.md that collate leaves alone. Rows: the reported folder, a changelog.d holding one, and the
+# repository's own rows/ folder.
+
+def test_collate_keeps_the_readme_in_rows_and_out_of_the_table(tmp_path):
+    write(tmp_path, F.TABLE, TABLE_HEAD)
+    write(tmp_path, F.ROWS + "/README.md", "# Eval rows\n\nOne file per PR, | not | a | row |.\n")
+    write(tmp_path, F.ROWS + "/2026-12-03-a.md", "| 2026-12-03 | a | none | — |\n")
+    assert F.collate(tmp_path) == {"rows": 1, "entries": 0}
+    assert (tmp_path / F.ROWS / "README.md").is_file()
+    assert "Eval rows" not in (tmp_path / F.TABLE).read_text(encoding="utf-8")
+
+
+def test_collate_keeps_a_readme_in_changelog_d(tmp_path):
+    write(tmp_path, F.TABLE, TABLE_HEAD)
+    write(tmp_path, "plugins/inspector/CHANGELOG.md", CHANGELOG)
+    write(tmp_path, "plugins/inspector/changelog.d/README.md", "# Entries\n")
+    write(tmp_path, "plugins/inspector/changelog.d/x.md", "- Fixed: x.\n")
+    assert F.collate(tmp_path) == {"rows": 0, "entries": 1}
+    assert (tmp_path / "plugins/inspector/changelog.d/README.md").is_file()
+    assert "# Entries" not in (tmp_path / "plugins/inspector/CHANGELOG.md").read_text(encoding="utf-8")
+
+
+def test_the_repository_rows_folder_is_tracked_with_its_readme():
+    root = HERE.parent
+    out = subprocess.run(["git", "-C", str(root), "ls-files", F.ROWS + "/README.md"], capture_output=True, text=True,
+                         encoding="utf-8").stdout
+    assert out.strip() == F.ROWS + "/README.md"
