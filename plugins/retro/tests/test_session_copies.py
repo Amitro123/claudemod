@@ -93,3 +93,38 @@ def test_find_names_the_partial_copies(tmp_path, capsys, monkeypatch):
     out = capsys.readouterr().out
     assert out.splitlines()[0] == str(big)
     assert f"partial copy of the same session: {small}" in out
+
+
+# Lead 3 of the inspector run of 2026-12-03: the listing keeps only the largest copy, assuming it holds the others'
+# steps. That held on the one real pair seen; whether Claude Code can write copies that differ is not documented. Only
+# --find named the other copies, so --latest, or a path given by hand, digested one copy with no word of the rest.
+# Rows: --latest (the reported path), a path to the large copy, a path to the fragment, the JSON digest, and a session
+# with one copy, whose digest gains no note.
+
+def digest_of(tmp_path, monkeypatch, capsys, argv):
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    assert TR.main(argv) == 0
+    return capsys.readouterr().out
+
+
+@pytest.mark.parametrize("pick,json_out,why", [
+    ("latest", False, "reported: --latest named nothing"),
+    ("big", False, "a path to the complete copy"),
+    ("small", False, "a path to the fragment, which names the larger copy"),
+    ("latest", True, "the JSON digest carries the same note"),
+])
+def test_a_digest_names_the_other_copies_of_its_session(tmp_path, monkeypatch, capsys, pick, json_out, why):
+    small = write(tmp_path, "/work/repo", f"{SESSION}.jsonl", 6)
+    big = write(tmp_path, "/work", f"{SESSION}.jsonl", 235)
+    argv = ["--latest", "--cwd", "/work/repo"] if pick == "latest" else [str(big if pick == "big" else small)]
+    out = digest_of(tmp_path, monkeypatch, capsys, argv + (["--json"] if json_out else []))
+    other = small if pick != "small" else big
+    # The digest masks the session id (a GUID), so the copy is named by its project folder.
+    notes = [ln for ln in out.splitlines() if "another copy of this session" in ln]
+    assert len(notes) == 1 and other.parent.name in notes[0], (why, notes)
+
+
+def test_control_a_session_with_one_copy_has_no_note(tmp_path, monkeypatch, capsys):
+    only = write(tmp_path, "/work/repo", f"{SESSION}.jsonl", 12)
+    out = digest_of(tmp_path, monkeypatch, capsys, [str(only)])
+    assert "another copy of this session" not in out

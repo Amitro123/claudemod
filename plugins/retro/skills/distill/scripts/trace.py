@@ -269,6 +269,10 @@ def main(argv=None) -> int:
             return 2
         path = str(found[0])
     d = digest(T.load(path, a.format), a.steps)
+    # The listing keeps a session's largest copy, assuming it holds the others' steps (seen on one real pair, not
+    # documented); every digest names the other copies, so a reader can check the steps they hold.
+    for part in T.partial_copies(Path(path)):
+        d["notes"].append(f"another copy of this session, which may hold steps this one lacks: {part}")
     if a.json:  # masked value by value, so the JSON stays JSON
         text = json.dumps(d if a.no_mask else T.mask_data(d), ensure_ascii=False, indent=2)
     else:
