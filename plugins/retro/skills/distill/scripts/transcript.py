@@ -557,7 +557,14 @@ CURL_USER_RE = re.compile(r"""(?<![^\s"'])(-u[ \t]*|--user(?:[ \t]+|=))"""
 # in 2^(N/2) ways (issue #196). The value also ends at a line end or the end of the text, after an optional backslash:
 # a digest cuts long lines, and a list cut inside the value kept the password (issue #198). A `\r` ends it too, so a
 # CRLF line keeps its `\r` (review of #203).
-ARGV_USER_RE = re.compile(r"""(\\?["'](?:-u|--user)\\?["']\s*,\s*\\?["'])(?:[^"'\\\n:]|\\\\|\\(?![\\"']))*:(?:[^"'\\\r\n]|\\\\|\\(?![\\"']))*(?=\\?(?:["']|\r|\n|\Z))""")
+# The value ends only at the quote kind that opened it, so `pa'ss` inside "..." is one value (open-items 13). Group 2 is
+# a backslash before the opening quote (text dumped twice), group 3 a double quote. With a bare opening quote, `\"` of
+# the same kind is a quote inside the value; with an escaped one, `\\\"` is. Each character still has one way to
+# match that can go on (a backslash pair, a backslash before the same quote, a lone backslash), so time stays linear.
+ARGV_USER_RE = re.compile(r"""(\\?["'](?:-u|--user)\\?["']\s*,\s*(\\)?(?:(")|'))"""
+                          r"""(?:(?(3)[^"\\\n:]|[^'\\\n:])|(?(2)\\\\\\(?(3)"|')|\\(?(3)"|'))|\\\\|\\(?!\\|(?(3)"|')))*:"""
+                          r"""(?:(?(3)[^"\\\r\n]|[^'\\\r\n])|(?(2)\\\\\\(?(3)"|')|\\(?(3)"|'))|\\\\|\\(?!\\|(?(3)"|')))*"""
+                          r"""(?=(?(2)\\)(?(3)"|')|\r|\n|\Z)""")
 SESSION_URL_RE = re.compile(r"https://claude\.ai/code/session_[A-Za-z0-9]+")
 # The board's refusals, shared: a whole private-key block (to its END line, or to the end of the text), and the
 # 52-character lowercase base32 shape of an Azure DevOps PAT.

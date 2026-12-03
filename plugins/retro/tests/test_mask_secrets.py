@@ -227,6 +227,16 @@ ARGV_TEXT = [
     ("backslash-ends-password", json.dumps(["curl", "-u", "alice:" + PW + "\\"]), PW),         # `...\\"` closes the string
     ("backslash-in-user", json.dumps(["curl", "--user", "DOM\\alice:" + PW]), PW),
     ("nested-escaped-quotes", json.dumps(json.dumps(["curl", "-u", "alice:" + PW])), PW),     # `[\"curl\", \"-u\", ...]`
+    # open-items 13: the value ended at the first quote of either kind, so the part after the other kind showed.
+    # Rows: the reported double-quoted list; the single-quoted mirror; Python's repr, which picks double quotes for a
+    # value holding `'` inside a single-quoted list; a user holding the other quote (nothing was masked); an escaped
+    # quote of the same kind in JSON text, and the same inside a list dumped twice.
+    ("other-quote-in-password", '["curl", "-u", "alice:pa\'' + PW + '"]', PW),
+    ("other-quote-single-quoted", "['curl', '-u', 'alice:pa\"" + PW + "']", PW),
+    ("python-repr-mixed-quotes", repr(["curl", "-u", "alice:pa'" + PW]), PW),
+    ("other-quote-in-user", '["curl", "-u", "al\'ice:' + PW + '"]', PW),
+    ("escaped-same-quote-json", json.dumps(["curl", "-u", 'alice:pa"' + PW]), PW),
+    ("escaped-same-quote-nested", json.dumps(json.dumps(["curl", "-u", 'alice:pa"' + PW])), PW),
 ]
 
 

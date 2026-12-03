@@ -1,0 +1,1 @@
+| 2026-12-03 | masking: an argument-list credential ends only at the quote kind that opened it (open-items 13) | none (4 of 4 answered; typesafe/jev-1.13, $0.0002; run on 2371a50) | — (the 12 rows, failing first, and a before/after digest of planted values covered it) |
