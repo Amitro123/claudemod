@@ -1,0 +1,1 @@
+- Fixed: in `mask()`, a quoted `curl -u` credential ended at an escaped quote of its own kind, so `curl -u "alice:pa\"ss" url` showed `ss"` (the json.dumps form too). A backslash inside a quoted credential now escapes the next character; the plain quoted branches stay as the fallback (a sibling of the argument-list fix, found by the inspector run of 2026-12-03).
