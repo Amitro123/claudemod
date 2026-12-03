@@ -26,7 +26,7 @@ The table covers these shapes, not every variant.
 <each item, or where it is tracked>
 
 ## Pre-merge check
-Its output, run on <sha>, is posted unchanged as a comment; the row is in `plugins/inspector/evals/premerge/README.md`.
+Its output, run on <sha>, is posted unchanged as a comment; the row is in `plugins/inspector/evals/premerge/rows/`.
 A push after a review makes it a review of the older commit: the review comment names both.
 ```
 

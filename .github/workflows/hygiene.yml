@@ -1,7 +1,8 @@
 name: pull request hygiene
 
-# CLAUDE.md "No session links", held by CI: no commit of the PR and not its description carries a link to a Claude
-# session. `edited` too, so a description changed after the PR opened is checked again.
+# CLAUDE.md "No session links" and "A file per PR", held by CI: no commit of the PR and not its description carries a
+# link to a Claude session, and the PR appends no line to a file every PR shares. `edited` too, so a description or
+# title changed after the PR opened is checked again.
 on:
   pull_request:
     types: [opened, edited, synchronize, reopened]
@@ -25,3 +26,10 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           PR_BODY: ${{ github.event.pull_request.body }}
+      # CLAUDE.md "A file per PR": no row appended to the premerge table and no line under ## Unreleased, but a
+      # fragment the release collates. The title (text anyone opening a PR writes) also comes through the environment.
+      - run: python3 tools/fragments.py check --base "$BASE_SHA" --head "$HEAD_SHA"
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_TITLE: ${{ github.event.pull_request.title }}

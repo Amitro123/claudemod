@@ -49,10 +49,12 @@ with the same defect. One PR for the related fixes; a finding in another compone
    a failure). Done: the counts, for the PR.
 7. **Real input**: run the changed code the way a user would (the CLI, a real transcript, a replayed merge),
    before and after. Done: the before/after numbers, or a note that the run could not tell them apart.
-8. **Changelog**: an entry under `## Unreleased` of the plugin's `CHANGELOG.md`, where the plugin has one
-   (factory, inspector, retro); a mod without one gets the entry in the PR only.
+8. **Changelog**: the entry in `plugins/<plugin>/changelog.d/<branch>.md` (`- Fixed: ...` lines), where the plugin
+   has a CHANGELOG (factory, inspector, retro, auditor): never a line under `## Unreleased` itself, which CI refuses
+   (`tools/fragments.py check`); the release collates them. A mod without one gets the entry in the PR only.
 9. **Commit, then pre-merge**: `python3 plugins/inspector/skills/inspect/scripts/premerge.py --repo . --base origin/main --title "<PR title>"`,
-   then its row in `plugins/inspector/evals/premerge/README.md` (flag, worth changing?, `run on <sha>`), commit,
+   then its row as `plugins/inspector/evals/premerge/rows/<YYYY-MM-DD>-<branch>.md` (one table line: flag, worth
+   changing?, `run on <sha>`; not in the table itself), commit,
    push. A diff over 40k is read in parts of whole files (`read in N parts`), with no splitting by hand. It still
    prints `the diff was cut at 40k characters` when one file alone is over 40k: the PR says which file was cut, and
    that file gets its own review.
@@ -88,6 +90,12 @@ with the same defect. One PR for the related fixes; a finding in another compone
   before the first push, and run every suite that holds a copy.
 - A stacked PR's diff shows the PR below it → its base is still that PR's branch → after each merge, retarget the
   next one to `main` (`gh api -X PATCH …/pulls/<n> -f base=main`) and fix the "stacked on" line in its body.
+- A table row that creates a file named with `" < > : | ? *` fails pytest-windows (WinError 123) → Windows forbids
+  those characters in a file name → mark that row `skipif(os.name == "nt")`, as auditor's `test_audit.py`
+  (`NOT_ON_WINDOWS`) does; keep the space and non-ASCII rows, which Windows allows.
+- A loop that merges `main` into several branches reports a conflict in every one → the first conflict left the
+  index unresolved and each later `git checkout` failed → `git checkout $b || break`, and stop at the first conflict
+  the loop can't resolve.
 - Two open PRs conflict only in the premerge eval table → both appended a row → keep both rows (or `merge=union`, PR #204).
 
 ## Output
