@@ -476,7 +476,35 @@ def candidates(cwd: str | None = None, home: str | None = None, everywhere: bool
             if want is not None and _norm(d.parent.name) != want:
                 continue
             found += [f for f in d.rglob("*") if f.is_file() and f.suffix.lower() in (".jsonl", ".txt", ".md", ".json")]
+    # Claude Code writes one session to the folder of every working directory it ran in, under the same file name
+    # (the session id); the largest copy holds the whole run, the others a fragment. List each session once, there.
+    found = [_complete_copy(f, base) if _is_session_file(f, base) else f for f in set(found)]
     return sorted(set(found), key=lambda f: f.stat().st_mtime, reverse=True)
+
+
+SESSION_FILE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.jsonl")
+
+
+def _is_session_file(f: Path, base: Path) -> bool:
+    """A Claude Code session file: directly in a project folder, named by its session id (a UUID). Only those are
+    merged across folders; two files that merely share another name are different sessions."""
+    return f.parent.parent == base and SESSION_FILE.fullmatch(f.name) is not None
+
+
+def _session_copies(f: Path, base: Path) -> list[Path]:
+    return [c for c in base.glob("*/" + f.name) if c.is_file()] if base.is_dir() else [f]
+
+
+def _complete_copy(f: Path, base: Path) -> Path:
+    return max(_session_copies(f, base), key=lambda c: (c.stat().st_size, c.stat().st_mtime, str(c)))
+
+
+def partial_copies(f: Path, home: str | None = None) -> list[Path]:
+    """Other, smaller copies of the session at `f` (a Claude Code transcript), written under other project folders."""
+    base = Path(home or Path.home()) / ".claude" / "projects"
+    if not _is_session_file(f, base):
+        return []
+    return sorted(c for c in _session_copies(f, base) if c != f)
 
 
 def seconds_between(a: str | None, b: str | None) -> float | None:
