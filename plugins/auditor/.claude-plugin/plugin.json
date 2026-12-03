@@ -1,6 +1,6 @@
 {
   "name": "auditor",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Independent read-only audit of what was done: /auditor:audit checks deployments, commits, PRs, branches, sensitive material in the repository and its commits, and notifications sent, each against the record that authorizes it. Evidence comes from systems of record (git, GitHub, Azure Activity Log, Azure DevOps), never from agents' reports; one auditor per check, an independent verifier on every yes and no, then a table of action, evidence and authorized (yes, no, unknown)",
   "author": {
     "name": "Amit Rosen",
