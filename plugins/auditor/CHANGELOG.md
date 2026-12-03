@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 0.1.2 (2026-12-03)
+
+Masking: an argument-list curl credential holding the other quote character is hidden whole.
+
+- Fixed: in `decide.py`'s `mask_secrets()` (the copy of inspector's), the argument-list form of `curl -u` (`["curl", "-u", "alice:pw"]`) ended the value at the first quote of either kind, so `["curl", "-u", "alice:pa'ssw0rd"]` showed `'ssw0rd`, and a user holding the other quote was not masked at all (open-items 13). The value now ends only at the quote kind that opened it, an escaped quote of that kind inside it included (JSON text, and text dumped twice).
+
 ## 0.1.1 (2026-12-02)
 
 The table refuses a row holding a compound key name (`SECRET_KEY=`, `SESSION_KEY=`, `ENCRYPTION_KEY=`, `SIGNING_KEY=`) instead of printing its value.

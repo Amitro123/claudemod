@@ -141,3 +141,8 @@ to the end of the table below (`tools/fragments.py collate`): two open PRs appen
 | 2026-12-02 | skills: release, and two fix-issue gotchas, from the second retro (R3, R4, R5) | none (4 of 4 answered; typesafe/jev-1.13, $0.0001; run on ce14be9) | — |
 | 2026-12-02 | retro: a budget per case is judged per case, not as the agent's total (second retro R2) | none (4 of 4 answered; typesafe/jev-1.13, $0.0002; run on b76b037, the same tree) | — |
 | 2026-12-02 | release: inspector 0.11.0, retro 0.4.1, auditor 0.1.1 | none (4 of 4 answered; typesafe/jev-1.13, $0.0001; run on 43e7834) | — |
+| 2026-12-03 | retro: list a session once, at its complete copy, when it spans project folders (retro R10, PR #244) | none (4 of 4 answered; typesafe/jev-1.13, $0.0002; run on 0842652, main merged into 5f5c554; the first run, from a session whose network blocked openrouter.ai, answered 0 of 4) | — |
+| 2026-12-03 | masking: an argument-list credential ends only at the quote kind that opened it (open-items 13) | none (4 of 4 answered; typesafe/jev-1.13, $0.0002; run on 2371a50) | — (the 12 rows, failing first, and a before/after digest of planted values covered it) |
+| 2026-12-03 | a file per PR, not a line in a shared one: fragments for eval rows and changelog entries (second retro R1) | none (4 of 4 answered; typesafe/jev-1.13, $0.0003; run on 073e478) | — |
+| 2026-12-03 | release: inspector 0.11.1, retro 0.4.2, auditor 0.1.2 | none (4 of 4 answered; typesafe/jev-1.13, $0.0002; run on 828b5dd) | — |
+| 2026-12-03 | fragments: a README keeps each folder alive through a collate (found by release #246's CI) | none (4 of 4 answered; typesafe/jev-1.13, $0.0001; run on 6c08f9b) | — |
