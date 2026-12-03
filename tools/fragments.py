@@ -33,6 +33,12 @@ class FragmentError(ValueError):
     pass
 
 
+def _fragments(folder: Path) -> list[Path]:
+    """The fragment files of a folder, in name order. Its README.md stays: git keeps no empty folder, and the docs name
+    the folder (a release whose collate emptied rows/ failed test_doc_paths_exist on a clean checkout)."""
+    return sorted(f for f in folder.glob("*.md") if f.name != "README.md") if folder.is_dir() else []
+
+
 def _lines(p: Path) -> list[str]:
     return [ln for ln in p.read_text(encoding="utf-8").splitlines() if ln.strip()]
 
@@ -41,7 +47,7 @@ def collate(root: Path) -> dict[str, int]:
     """Move every fragment into its shared file and delete it. Returns how many rows and entries moved."""
     root = Path(root)
     moved = {"rows": 0, "entries": 0}
-    rows = sorted((root / ROWS).glob("*.md")) if (root / ROWS).is_dir() else []
+    rows = _fragments(root / ROWS)
     if rows:
         table = root / TABLE
         text = table.read_text(encoding="utf-8")
@@ -51,7 +57,7 @@ def collate(root: Path) -> dict[str, int]:
         for f in rows:
             f.unlink()
     for folder in sorted((root / "plugins").glob("*/changelog.d")):
-        files = sorted(folder.glob("*.md"))
+        files = _fragments(folder)
         if not files:
             continue
         log = folder.parent / "CHANGELOG.md"
