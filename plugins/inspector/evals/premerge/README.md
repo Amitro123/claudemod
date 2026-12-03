@@ -151,3 +151,4 @@ to the end of the table below (`tools/fragments.py collate`): two open PRs appen
 | 2026-12-03 | masking: an escaped quote inside a quoted curl -u credential is part of it (lead 1 of the inspector run of 2026-12-03) | none (4 of 4 answered; typesafe/jev-1.13, $0.0002; run on 86cbfc3) | — |
 | 2026-12-03 | gates run on the commit as CI checks it out: tools/clean_checkout.py | none (4 of 4 answered; typesafe/jev-1.13, $0.0002; run on dd8e13f) | — |
 | 2026-12-03 | distill: every digest names the other copies of its session (lead 3 of the inspector run of 2026-12-03) | none (4 of 4 answered; typesafe/jev-1.13, $0.0001; run on 47ef09c) | — |
+| 2026-12-03 | release: auditor 0.1.3, inspector 0.11.2, retro 0.4.3, router 0.1.0 | none (4 of 4 answered; typesafe/jev-1.13, $0.0003; run on 8f79849) | — |
