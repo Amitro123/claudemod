@@ -137,3 +137,4 @@ those the guard is a test that covers the whole family (the route guard's corpus
 | 2026-12-02 | inspector: every agent of a parallel run is given a tool-call budget | none (4 of 4 answered; typesafe/jev-1.13, $0.0001; run on c0b36c1) | — |
 | 2026-12-02 | retro: a budget per case is judged per case, not as the agent's total (second retro R2) | none (4 of 4 answered; typesafe/jev-1.13, $0.0002; run on b76b037, the same tree) | — |
 | 2026-12-02 | release: inspector 0.11.0, retro 0.4.1, auditor 0.1.1 | none (4 of 4 answered; typesafe/jev-1.13, $0.0001; run on 43e7834) | — |
+| 2026-12-03 | retro: list a session once, at its complete copy, when it spans project folders (retro R10, PR #244) | not run: INCOMPLETE, 0 of 4 answered (the session's network does not allow openrouter.ai and it holds no decision-model key; run on 33a0a25) | — (nothing was checked; a regression table that fails first, the retro suite and a run on the real pair of transcripts instead) |
