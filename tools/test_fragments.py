@@ -1,0 +1,145 @@
+"""tools/fragments.py: each PR adds its own files instead of a line at the end of a shared one (second retro, R1).
+
+Every PR added a row at the end of `plugins/inspector/evals/premerge/README.md` and a line under `## Unreleased` in a
+CHANGELOG. `.gitattributes` gives the table git's union merge, but GitHub's mergeability check ignores merge drivers,
+and the CHANGELOGs have none: in the 2026-12-01/02 session that meant 10 merges of main into open branches, each with a
+full CI run. A PR now adds `plugins/inspector/evals/premerge/rows/<name>.md` and `plugins/<p>/changelog.d/<name>.md`;
+the release collates them (`fragments.py collate`) and CI refuses the old way (`fragments.py check`).
+
+Rows, each with its reason: the reported collision, reproduced with plain git (no merge driver, as GitHub merges);
+two fragment PRs merging cleanly the same way; collate's order, placement and deletion; a CHANGELOG with no entries
+yet; check's refusal of a direct line, its pass for a fragment and for a release, and a line removed (not added).
+"""
+from __future__ import annotations
+
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import fragments as F  # noqa: E402
+
+TABLE_HEAD = "# Pre-merge eval\n\n| Date | Change | Flag | Worth it |\n|---|---|---|---|\n| 2026-11-01 | old | none | — |\n"
+CHANGELOG = "# Inspector changelog\n\n## Unreleased\n\n## 0.11.0 (2026-12-02)\n\nSummary.\n\n- Fixed: old.\n"
+
+
+def git(repo: Path, *args: str) -> subprocess.CompletedProcess:
+    return subprocess.run(["git", "-C", str(repo), "-c", "user.email=t@example.com", "-c", "user.name=T",
+                           "-c", "commit.gpgsign=false", *args], capture_output=True, text=True, encoding="utf-8")
+
+
+def write(root: Path, rel: str, text: str) -> None:
+    p = root / rel
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(text, encoding="utf-8")
+
+
+@pytest.fixture()
+def repo(tmp_path):
+    r = tmp_path / "r"
+    r.mkdir()
+    git(r, "init", "-q", "-b", "main")
+    write(r, F.TABLE, TABLE_HEAD)
+    write(r, "plugins/inspector/CHANGELOG.md", CHANGELOG)
+    git(r, "add", "-A")
+    git(r, "commit", "-qm", "base")
+    return r
+
+
+def branch(r: Path, name: str, files: dict[str, str]) -> None:
+    git(r, "checkout", "-q", "-b", name, "main")
+    for rel, text in files.items():
+        p = r / rel
+        write(r, rel, (p.read_text(encoding="utf-8") if p.exists() else "") + text)
+    git(r, "add", "-A")
+    git(r, "commit", "-qm", name)
+    git(r, "checkout", "-q", "main")
+
+
+# ---- the collision, and its fix, as GitHub merges (no merge driver) ---------------------------------------------
+
+def test_reported_two_prs_appending_to_the_same_files_conflict_without_a_merge_driver(repo):
+    branch(repo, "a", {F.TABLE: "| 2026-12-02 | a | none | — |\n"})
+    branch(repo, "b", {F.TABLE: "| 2026-12-02 | b | none | — |\n"})
+    assert git(repo, "merge", "-q", "--no-edit", "a").returncode == 0
+    assert git(repo, "merge", "-q", "--no-edit", "b").returncode != 0, "the old way: the second PR conflicts"
+
+
+def test_two_prs_adding_fragments_merge_cleanly_without_a_merge_driver(repo):
+    branch(repo, "a", {"plugins/inspector/evals/premerge/rows/2026-12-02-a.md": "| 2026-12-02 | a | none | — |\n",
+                       "plugins/inspector/changelog.d/a.md": "- Fixed: a.\n"})
+    branch(repo, "b", {"plugins/inspector/evals/premerge/rows/2026-12-02-b.md": "| 2026-12-02 | b | none | — |\n",
+                       "plugins/inspector/changelog.d/b.md": "- Fixed: b.\n"})
+    assert git(repo, "merge", "-q", "--no-edit", "a").returncode == 0
+    assert git(repo, "merge", "-q", "--no-edit", "b").returncode == 0
+
+
+# ---- collate: what the release runs --------------------------------------------------------------------------------
+
+def test_collate_appends_rows_in_name_order_and_places_entries_under_unreleased(tmp_path):
+    write(tmp_path, F.TABLE, TABLE_HEAD)
+    write(tmp_path, "plugins/inspector/CHANGELOG.md", CHANGELOG)
+    write(tmp_path, "plugins/inspector/evals/premerge/rows/2026-12-03-b.md", "| 2026-12-03 | b | none | — |\n")
+    write(tmp_path, "plugins/inspector/evals/premerge/rows/2026-12-02-a.md", "| 2026-12-02 | a | none | — |\n")
+    write(tmp_path, "plugins/inspector/changelog.d/x.md", "- Fixed: x.\n")
+    write(tmp_path, "plugins/inspector/changelog.d/y.md", "- Changed: y.\n- Fixed: y2.\n")
+    moved = F.collate(tmp_path)
+    table = (tmp_path / F.TABLE).read_text(encoding="utf-8")
+    assert table.endswith("| 2026-11-01 | old | none | — |\n| 2026-12-02 | a | none | — |\n| 2026-12-03 | b | none | — |\n")
+    log = (tmp_path / "plugins/inspector/CHANGELOG.md").read_text(encoding="utf-8")
+    assert log.startswith("# Inspector changelog\n\n## Unreleased\n\n- Fixed: x.\n- Changed: y.\n- Fixed: y2.\n\n## 0.11.0")
+    assert not list((tmp_path / "plugins/inspector/changelog.d").glob("*.md"))
+    assert not list((tmp_path / "plugins/inspector/evals/premerge/rows").glob("*.md"))
+    assert moved == {"rows": 2, "entries": 3}
+
+
+def test_collate_with_nothing_to_move_changes_nothing(tmp_path):
+    write(tmp_path, F.TABLE, TABLE_HEAD)
+    write(tmp_path, "plugins/inspector/CHANGELOG.md", CHANGELOG)
+    assert F.collate(tmp_path) == {"rows": 0, "entries": 0}
+    assert (tmp_path / "plugins/inspector/CHANGELOG.md").read_text(encoding="utf-8") == CHANGELOG
+
+
+def test_collate_refuses_an_entry_for_a_plugin_with_no_changelog(tmp_path):
+    write(tmp_path, F.TABLE, TABLE_HEAD)
+    write(tmp_path, "plugins/brain-hud/changelog.d/x.md", "- Fixed: x.\n")
+    with pytest.raises(F.FragmentError):
+        F.collate(tmp_path)
+
+
+# ---- check: what CI runs on every PR ---------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("files,title,ok,why", [
+    ({F.TABLE: "| 2026-12-03 | direct | none | — |\n"}, "fix: x", False, "reported: a row added to the table itself"),
+    ({"plugins/inspector/CHANGELOG.md": None}, "fix: x", False, "reported: an entry added under Unreleased itself"),
+    ({"plugins/inspector/evals/premerge/rows/2026-12-03-x.md": "| 2026-12-03 | x | none | — |\n",
+      "plugins/inspector/changelog.d/x.md": "- Fixed: x.\n"}, "fix: x", True, "the fragments"),
+    ({F.TABLE: "| 2026-12-03 | release | none | — |\n", "plugins/inspector/CHANGELOG.md": None},
+     "release: inspector 0.12.0", True, "control: a release collates into the shared files"),
+])
+def test_check(repo, files, title, ok, why):
+    git(repo, "checkout", "-q", "-b", "pr")
+    for rel, text in files.items():
+        if text is None:          # an entry under Unreleased, written into the CHANGELOG itself
+            p = repo / rel
+            p.write_text(p.read_text(encoding="utf-8").replace("## Unreleased\n\n", "## Unreleased\n\n- Fixed: direct.\n\n"), encoding="utf-8")
+        else:
+            p = repo / rel
+            write(repo, rel, (p.read_text(encoding="utf-8") if p.exists() else "") + text)
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "pr")
+    problems = F.check(repo, "main", "HEAD", title)
+    assert (problems == []) is ok, (why, problems)
+
+
+def test_check_allows_a_line_removed_from_the_table(repo):
+    """A PR fixing a typo in an old row, or a release moving it, removes or rewrites; only additions are refused."""
+    git(repo, "checkout", "-q", "-b", "pr")
+    p = repo / F.TABLE
+    p.write_text(p.read_text(encoding="utf-8").replace("| 2026-11-01 | old | none | — |\n", ""), encoding="utf-8")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-qm", "pr")
+    assert F.check(repo, "main", "HEAD", "fix: typo") == []

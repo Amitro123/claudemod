@@ -49,10 +49,12 @@ with the same defect. One PR for the related fixes; a finding in another compone
    a failure). Done: the counts, for the PR.
 7. **Real input**: run the changed code the way a user would (the CLI, a real transcript, a replayed merge),
    before and after. Done: the before/after numbers, or a note that the run could not tell them apart.
-8. **Changelog**: an entry under `## Unreleased` of the plugin's `CHANGELOG.md`, where the plugin has one
-   (factory, inspector, retro); a mod without one gets the entry in the PR only.
+8. **Changelog**: the entry in `plugins/<plugin>/changelog.d/<branch>.md` (`- Fixed: ...` lines), where the plugin
+   has a CHANGELOG (factory, inspector, retro, auditor): never a line under `## Unreleased` itself, which CI refuses
+   (`tools/fragments.py check`); the release collates them. A mod without one gets the entry in the PR only.
 9. **Commit, then pre-merge**: `python3 plugins/inspector/skills/inspect/scripts/premerge.py --repo . --base origin/main --title "<PR title>"`,
-   then its row in `plugins/inspector/evals/premerge/README.md` (flag, worth changing?, `run on <sha>`), commit,
+   then its row as `plugins/inspector/evals/premerge/rows/<YYYY-MM-DD>-<branch>.md` (one table line: flag, worth
+   changing?, `run on <sha>`; not in the table itself), commit,
    push. A diff over 40k is read in parts of whole files (`read in N parts`), with no splitting by hand. It still
    prints `the diff was cut at 40k characters` when one file alone is over 40k: the PR says which file was cut, and
    that file gets its own review.
