@@ -39,7 +39,10 @@ POINTER_RE = re.compile(r"\A\s*(?:read|open)\s+(\S+?)\s+and\s+follow\s+(?:it|its
 NUMBERED_LINE_RE = re.compile(r"^\s*\d+(?:\t|\u2192)", re.M)
 # A budget per unit of work ("At most 25 tool calls per case"): the total is that times the units the agent worked
 # (second retro of 2026-12-01: 4 queue readers that each worked about 3 cases were "over budget (36/25)").
-PER_RE = re.compile(r"\s*(?:per|for each|each)\s+(case|lead|item|unit|file|task|chunk|question)s?\b", re.I)
+# A budget per unit: any noun after "per", "for each" or "each" (a list of eight unit words missed the auditor's "per
+# row"; the inspector run of 2026-12-03). "per agent", "per run" and the like name the agent's own total: no unit.
+PER_RE = re.compile(r"\s*(?:per|for each|each)\s+([a-z][a-z-]*)", re.I)
+WHOLE_AGENT = {"agent", "run", "session", "worker", "subagent", "sub-agent"}
 CLAIM_RE = re.compile(r"\bplan\.py\b.*\s--claim\s+\d+")
 # plan.py's own answer to a claim that succeeded. Its exit status is not enough: readers ran `...; echo exit $?`, so a
 # claim the queue refused (exit 3, "case N is taken") still came back as a successful call.
@@ -131,8 +134,11 @@ def brief_terms(prompt: str) -> dict:
         unit = m.group(2).lower()
         budget = {"n": int(m.group(1)), "unit": "turns" if unit.startswith("turn") else "tool calls"}
         per = PER_RE.match(prompt, m.end())
-        if per:
-            budget["per"] = per.group(1).lower()
+        unit = per.group(1).lower() if per else ""
+        if unit.endswith("s") and len(unit) > 3 and not unit.endswith("ss"):
+            unit = unit[:-1]                    # "per rows checked" -> row
+        if unit and unit not in WHOLE_AGENT:
+            budget["per"] = unit
     deliverables = []
     for ln in prompt.splitlines():
         found = PATH_RE.findall(ln) if DELIVER_LINE_RE.match(ln) else [m.group(1) for m in WRITE_PATH_RE.finditer(ln)]

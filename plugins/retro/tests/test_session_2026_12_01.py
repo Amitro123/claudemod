@@ -167,6 +167,13 @@ def reader(tmp: Path, claims_ok: int, claims_refused: int, other_calls: int, ech
     ("Budget: 25 tool calls per lead.", "lead", "the per-unit form after 'Budget:'"),
     ("At most 10 tool calls for each file.", "file", "'for each'"),
     ("Budget: at most 25 tool calls.", None, "control: a total budget"),
+    # The inspector run of 2026-12-03 (a sibling of #241): PER_RE listed eight unit words, and the auditor's own
+    # verifier brief says "per row", read as 2 calls for the whole agent. Any noun is a unit now.
+    ("Start with a budget of 2 calls per row.", "row", "reported: the auditor's verifier wording"),
+    ("At most 35 tool calls per issue.", "issue", "a unit no list named (fix-issue's budget)"),
+    ("At most 10 tool calls per rows checked.", "row", "a plural"),
+    ("At most 30 tool calls per agent.", None, "control: per agent is the agent's total"),
+    ("At most 30 tool calls per run.", None, "control: per run is the total too"),
 ])
 def test_a_per_unit_budget_keeps_its_unit(text, per, why):
     assert A.brief_terms(text)["budget"].get("per") == per, why
@@ -200,3 +207,10 @@ def test_reported_a_taken_claim_run_with_echo_exit_is_not_a_case(tmp_path):
     """The real readers' form: 9 claims answered "is taken" with exit 0 from `echo exit $?`, 3 "claimed case"."""
     row = A.audit_run(reader(tmp_path, claims_ok=3, claims_refused=0, other_calls=25, echoed=9), tmp_path)
     assert any("3 case(s) worked, 75 in all" in f for f in row["flags"]), row["flags"]
+
+
+def test_reported_a_budget_per_row_is_not_judged_as_the_agents_total():
+    """The auditor's verifier ("a budget of 2 calls per row") checked 12 rows in 24 calls; read as a total of 2 it was
+    'over budget'. Rows can't be counted from the transcript, so no total is judged."""
+    b = A.brief_terms("Start with a budget of 2 calls per row.")["budget"]
+    assert A.budget_limit(b, None) is None, b

@@ -1,0 +1,1 @@
+| 2026-12-03 | agent-audit: a budget per any unit keeps its unit, not eight listed words (lead 2 of the inspector run of 2026-12-03) | none (4 of 4 answered; typesafe/jev-1.13, $0.0001; run on 34951b2) | — |
