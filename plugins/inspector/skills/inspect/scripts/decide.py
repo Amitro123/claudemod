@@ -123,8 +123,16 @@ AUTH_HEADER_RE = re.compile(r"""(?i)\b(authorization\\?["']?[ \t]*:[ \t]*\\?["']
 # it may be empty (`-u :PAT`, `-u sk_live_x:`); quoted or attached forms too. A quoted credential cut off before its
 # closing quote runs to the end of its line. An unquoted one stops at a quote that closes a string and at a shell
 # separator (`;` `|` `&` `)`). `docker run -u 1000:1000` is masked too, on purpose.
+# A quoted credential reads a backslash as escaping the next character, so `"alice:pa\"ss"` is one value (the
+# inspector run of 2026-12-03, a sibling of #245). After an escaped opening quote (json.dumps of the command) the
+# command's own backslash is a `\\` pair. The plain quoted branches stay last, so a value the escape-aware ones
+# can't take is still masked as before.
 CURL_USER_RE = re.compile(r"""(?<![^\s"'])(-u[ \t]*|--user(?:[ \t]+|=))"""
-                          r"""(?:\\?"[^"\n]*:[^"\n]*(?:"|(?=\n)|\Z)|\\?'[^'\n]*:[^'\n]*(?:'|(?=\n)|\Z)"""
+                          r"""(?:\\"(?:[^"\\\n:]|\\\\(?:\\\\|\\"|[^"\\\n])|\\(?![\\"]))*:(?:[^"\\\n]|\\\\(?:\\\\|\\"|[^"\\\n])|\\(?![\\"]))*(?:\\"|(?=\n)|\Z)"""
+                          r"""|"(?:[^"\\\n:]|\\[^\n])*:(?:[^"\\\n]|\\[^\n])*(?:"|(?=\n)|\Z)"""
+                          r"""|\\'(?:[^'\\\n:]|\\\\(?:\\\\|\\'|[^'\\\n])|\\(?![\\']))*:(?:[^'\\\n]|\\\\(?:\\\\|\\'|[^'\\\n])|\\(?![\\']))*(?:\\'|(?=\n)|\Z)"""
+                          r"""|'(?:[^'\\\n:]|\\[^\n])*:(?:[^'\\\n]|\\[^\n])*(?:'|(?=\n)|\Z)"""
+                          r"""|\\?"[^"\n]*:[^"\n]*(?:"|(?=\n)|\Z)|\\?'[^'\n]*:[^'\n]*(?:'|(?=\n)|\Z)"""
                           r"""|[^\s:"';|&)]*:(?:[^\s"';|&)]|["'](?=[^\s"',;:)\]}]))*)""")
 # The argument-list text form ["curl", "-u", "alice:pw"]; the user side excludes ':' so the first colon is the only candidate.
 # Changed from the retro copy: its single-backslash branch `\\(?!["'])` also matches the first of a `\\` pair, which the pair

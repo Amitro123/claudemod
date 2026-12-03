@@ -547,8 +547,16 @@ X_API_KEY_RE = re.compile(r"""(?i)(x-api-key\\?["']?[ \t]*[:=][ \t]*\\?["']?)[^\
 # (`;` `|` `&` `)`), so `curl -u a:pw;echo ok` keeps `echo ok`; a comma is NOT a stop: it is a legal password
 # character, and `,more` lost after a credential is the safe side.
 AUTH_HEADER_RE = re.compile(r"""(?i)\b(authorization\\?["']?[ \t]*:[ \t]*\\?["']?)(?:[A-Za-z][\w.-]*[ \t]+)?[^\s"'\\]+""")
+# A quoted credential reads a backslash as escaping the next character, so `"alice:pa\"ss"` is one value (the
+# inspector run of 2026-12-03, a sibling of #245). After an escaped opening quote (json.dumps of the command) the
+# command's own backslash is a `\\` pair. The plain quoted branches stay last, so a value the escape-aware ones
+# can't take is still masked as before.
 CURL_USER_RE = re.compile(r"""(?<![^\s"'])(-u[ \t]*|--user(?:[ \t]+|=))"""
-                          r"""(?:\\?"[^"\n]*:[^"\n]*(?:"|(?=\n)|\Z)|\\?'[^'\n]*:[^'\n]*(?:'|(?=\n)|\Z)"""
+                          r"""(?:\\"(?:[^"\\\n:]|\\\\(?:\\\\|\\"|[^"\\\n])|\\(?![\\"]))*:(?:[^"\\\n]|\\\\(?:\\\\|\\"|[^"\\\n])|\\(?![\\"]))*(?:\\"|(?=\n)|\Z)"""
+                          r"""|"(?:[^"\\\n:]|\\[^\n])*:(?:[^"\\\n]|\\[^\n])*(?:"|(?=\n)|\Z)"""
+                          r"""|\\'(?:[^'\\\n:]|\\\\(?:\\\\|\\'|[^'\\\n])|\\(?![\\']))*:(?:[^'\\\n]|\\\\(?:\\\\|\\'|[^'\\\n])|\\(?![\\']))*(?:\\'|(?=\n)|\Z)"""
+                          r"""|'(?:[^'\\\n:]|\\[^\n])*:(?:[^'\\\n]|\\[^\n])*(?:'|(?=\n)|\Z)"""
+                          r"""|\\?"[^"\n]*:[^"\n]*(?:"|(?=\n)|\Z)|\\?'[^'\n]*:[^'\n]*(?:'|(?=\n)|\Z)"""
                           r"""|[^\s:"';|&)]*:(?:[^\s"';|&)]|["'](?=[^\s"',;:)\]}]))*)""")
 # The argument-list text form: a backslash inside a string is part of it unless it escapes the closing quote. The
 # user side excludes ':' so the first colon is the only candidate (no quadratic backtracking on colon-heavy lines).

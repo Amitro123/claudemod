@@ -222,6 +222,27 @@ def test_escaped_quote_credential_is_hidden_everywhere(cmd):
     assert json.loads(T.mask(json.dumps(d)))["cmd"].endswith("https://x")   # masked JSON text still parses
 
 
+
+# The inspector run of 2026-12-03 (a sibling of #245): a quoted credential ended at an escaped quote of its own kind,
+# so `curl -u "alice:pa\"PW"` showed the tail. Rows: the reported double-quoted form; the single-quoted mirror; the
+# json.dumps form (Call.brief()'s fallback), where the command's backslash is `\\`; a backslash ending the password
+# (`\\` before the closing quote) and the same dumped, which must still close the value.
+ESCAPED_INSIDE = [
+    ("dq-escaped-quote", 'curl -u "alice:pa\\"' + PW + '" https://x'),
+    ("sq-escaped-quote", "curl -u 'alice:pa\\'" + PW + "' https://x"),
+    ("dq-escaped-quote-dumped", json.dumps({"c": 'curl -u "alice:pa\\"' + PW + '" https://x'})),
+    ("backslash-ends-password", 'curl -u "alice:' + PW + '\\\\" https://x'),
+    ("backslash-ends-password-dumped", json.dumps({"c": 'curl -u "alice:' + PW + '\\\\" https://x'})),
+]
+
+
+@pytest.mark.parametrize("text", [t for _, t in ESCAPED_INSIDE], ids=[i for i, _ in ESCAPED_INSIDE])
+def test_an_escaped_quote_inside_a_quoted_credential_is_part_of_it(text):
+    out = T.mask(text)
+    assert PW not in out and "https://x" in out, out
+    if text.startswith("{"):
+        json.loads(out)                                  # masked JSON text still parses
+
 ARGV_TEXT = [
     ("backslash-password", json.dumps(["curl", "-u", "alice:p\\w" + PW]), "w" + PW),          # JSON text `p\w...`
     ("backslash-ends-password", json.dumps(["curl", "-u", "alice:" + PW + "\\"]), PW),         # `...\\"` closes the string

@@ -57,6 +57,11 @@ MASKED = [
     ("curl -u with an empty password", "curl -u bob: url", "curl -u [token] url"),
     ("curl -u attached to the flag", "curl -ualice:pw url", "curl -u[token] url"),
     ("curl -u quoted, with a space in the password", 'curl -u "alice:p w" url', "curl -u [token] url"),
+    # The inspector run of 2026-12-03 (a sibling of #245): the value ended at an escaped quote of its own kind.
+    ("curl -u quoted, an escaped quote in the password", 'curl -u "alice:pa\\"ss" url', "curl -u [token] url"),
+    ("curl -u single-quoted, an escaped quote in it", "curl -u 'alice:pa\\'ss' url", "curl -u [token] url"),
+    ("curl -u as JSON text, an escaped quote in it", '{"c": "curl -u \\"alice:pa\\\\\\"ss\\" url"}', '{"c": "curl -u [token] url"}'),
+    ("curl -u quoted, a backslash ending the password", 'curl -u "alice:pw\\\\" url', "curl -u [token] url"),
     ("curl --user=", "curl --user=alice:pw url", "curl --user=[token] url"),
     ("argument-list form of curl -u", '["curl", "-u", "alice:pw"]', '["curl", "-u", "[token]"]'),
     # The copy of retro's #198 gap (2026-11-25 inspector run): an argument list cut off inside the value.
