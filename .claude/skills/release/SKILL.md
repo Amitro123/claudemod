@@ -30,10 +30,12 @@ Claude Code caches an installed plugin per version: users stay on their copy unt
 4. **Date** each CHANGELOG: keep `## Unreleased` as an empty heading; under it `## <version> (<YYYY-MM-DD>)`, one
    summary line, a blank line, then the entries. A first release gains its date on its existing heading.
 5. **README**: the inspector section's "The <version> release is the version in this checkout" follows inspector.
-6. **Gate**: `claude plugin validate plugins/<p>` for each bumped plugin and `claude plugin validate .`; every suite
-   of `fix-issue`'s `<suite>` list for the bumped plugins, each judged by its own exit code; `python -m pytest tools`.
-   Done: all pass, or the failing test is fixed in this PR when it names the old version (Gotchas).
-7. **Commit** `release: <plugin> <version>, ...` with the steps and the gate's counts.
+6. **Commit** `release: <plugin> <version>, ...` with the steps; the gate's counts follow in its PR.
+7. **Gate**, on the commit as CI checks it out: `python3 tools/clean_checkout.py -- <command>` for each of
+   `claude plugin validate plugins/<p>` (each bumped plugin), `claude plugin validate .`, every suite of `fix-issue`'s
+   `<suite>` list for the bumped plugins, each judged by its own exit code, and `python -m pytest tools`. Done: all
+   pass, or the failing test is fixed in this PR when it names the old version (Gotchas). A gate in the working tree
+   missed #246's failure: `collate` had left `rows/` empty on disk, and a checkout has no empty folder.
 8. **Pre-merge**: `python3 plugins/inspector/skills/inspect/scripts/premerge.py --repo . --base origin/main --title
    "<title>"`; its row straight into `plugins/inspector/evals/premerge/README.md` (a `release:` title is exempt from
    `fragments.py check`); commit; push.

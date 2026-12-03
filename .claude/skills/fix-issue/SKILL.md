@@ -46,7 +46,9 @@ with the same defect. One PR for the related fixes; a finding in another compone
    line: it goes in the PR. Done: the new rows fail, the control rows pass.
 5. **Fix** with one shared helper when several callers had the bug. Done: the table passes.
 6. **The suites** of `<suite>` for what changed, judged by their own exit code (never through `| tail`, which hides
-   a failure). Done: the counts, for the PR.
+   a failure). Before the push, run them once more on the commit, as CI checks it out:
+   `python3 tools/clean_checkout.py -- <the suite command>` (an empty folder, an untracked or ignored file passes in
+   the working tree and fails in CI; release #246). Done: the counts, for the PR.
 7. **Real input**: run the changed code the way a user would (the CLI, a real transcript, a replayed merge),
    before and after. Done: the before/after numbers, or a note that the run could not tell them apart.
 8. **Changelog**: the entry in `plugins/<plugin>/changelog.d/<branch>.md` (`- Fixed: ...` lines), where the plugin
