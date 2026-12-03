@@ -20,29 +20,33 @@ Claude Code caches an installed plugin per version: users stay on their copy unt
 
 ## Procedure
 
-1. **Classify** each changed plugin's `## Unreleased` entries by their first word: `Removed (breaking)` or a breaking
+1. **Collate**: `python3 tools/fragments.py collate`. It moves each PR's `changelog.d/*.md` entries to the top of
+   its plugin's `## Unreleased`, and its `premerge/rows/*.md` row to the end of the eval table, and deletes the
+   fragments (CLAUDE.md, "A file per PR"). Classify after it: before it, Unreleased lacks the merged PRs' entries.
+2. **Classify** each changed plugin's `## Unreleased` entries by their first word: `Removed (breaking)` or a breaking
    change to a command is a minor step under 1.0 (0.9.0 -> 0.10.0); `Added` or `Changed` a minor step; `Fixed` only
    a patch step. A plugin with no CHANGELOG (brain-hud) takes a patch step for fixes listed in its merged PRs.
-2. **Bump** `"version"` in each `plugins/<p>/.claude-plugin/plugin.json`, by text replacement of the old string.
-3. **Date** each CHANGELOG: keep `## Unreleased` as an empty heading; under it `## <version> (<YYYY-MM-DD>)`, one
+3. **Bump** `"version"` in each `plugins/<p>/.claude-plugin/plugin.json`, by text replacement of the old string.
+4. **Date** each CHANGELOG: keep `## Unreleased` as an empty heading; under it `## <version> (<YYYY-MM-DD>)`, one
    summary line, a blank line, then the entries. A first release gains its date on its existing heading.
-4. **README**: the inspector section's "The <version> release is the version in this checkout" follows inspector.
-5. **Gate**: `claude plugin validate plugins/<p>` for each bumped plugin and `claude plugin validate .`; every suite
+5. **README**: the inspector section's "The <version> release is the version in this checkout" follows inspector.
+6. **Gate**: `claude plugin validate plugins/<p>` for each bumped plugin and `claude plugin validate .`; every suite
    of `fix-issue`'s `<suite>` list for the bumped plugins, each judged by its own exit code; `python -m pytest tools`.
    Done: all pass, or the failing test is fixed in this PR when it names the old version (Gotchas).
-6. **Commit** `release: <plugin> <version>, ...` with the steps and the gate's counts.
-7. **Pre-merge**: `python3 plugins/inspector/skills/inspect/scripts/premerge.py --repo . --base origin/main --title
-   "<title>"`; its row in `plugins/inspector/evals/premerge/README.md`; commit; push.
-8. **PR, as a draft**: the version table (from, to, why this step), what was left unchanged and why, the gate's
+7. **Commit** `release: <plugin> <version>, ...` with the steps and the gate's counts.
+8. **Pre-merge**: `python3 plugins/inspector/skills/inspect/scripts/premerge.py --repo . --base origin/main --title
+   "<title>"`; its row straight into `plugins/inspector/evals/premerge/README.md` (a `release:` title is exempt from
+   `fragments.py check`); commit; push.
+9. **PR, as a draft**: the version table (from, to, why this step), what was left unchanged and why, the gate's
    counts, and for users: `/plugin` -> Installed -> Update now, or `claude plugin update <plugin>@claudemod`
    (auto-update is off for a third-party marketplace). `PR_BODY="$(cat body.md)" python3 tools/no_session_links.py
    --base origin/main --head HEAD` before creating it. Then the pre-merge output as a comment.
-9. **Ready** once CI is green (`gh api -X POST repos/<owner>/<name>/pulls/<n>/ccr/ready_for_review` in a cloud
-   session). The user merges.
+10. **Ready** once CI is green (`gh api -X POST repos/<owner>/<name>/pulls/<n>/ccr/ready_for_review` in a cloud
+    session). The user merges.
 
 ## Rules
 
-- A release changes versions, dates and the README line only: no code, no new entries. A fix found while releasing
+- A release changes versions, dates and the README line, and collates the fragments: no code, no new entries. A fix found while releasing
   is its own PR first.
 - Never bump a plugin with no commit since `<last>`, and never skip one that has one.
 - No `Claude-Session:` line or session link in the commit or the PR (CLAUDE.md; `hygiene.yml` checks it).
@@ -59,8 +63,10 @@ Claude Code caches an installed plugin per version: users stay on their copy unt
 - A first release (auditor 0.1.0) has a heading with no date → add the date to it; it needs no bump of its own.
 - A loop that merges `main` into several branches reports conflicts in all of them → the first conflict left the
   index unresolved and every later checkout failed → `git checkout $b || break`, and stop at the first conflict.
-- Two PRs open at release time both touched the eval table or a CHANGELOG → the release PR conflicts after the
-  first merges → merge `origin/main`, keep both lines, run the gate again.
+- A PR merges after the release collated → its fragment is still in `changelog.d/` or `rows/` → leave it for the next
+  release; merging `origin/main` into the release PR doesn't conflict, since the PR adds files.
+- `collate` stops with "has no CHANGELOG.md" → a PR left an entry for brain-hud → move it into the release PR's
+  description and delete the fragment.
 
 ## Output
 

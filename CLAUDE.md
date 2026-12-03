@@ -11,8 +11,14 @@ python3 plugins/inspector/skills/inspect/scripts/premerge.py --repo . --base ori
 
 It is passive. Its yes answers are reasons to look, not findings: don't change code, rerun an investigation or
 hold the merge because of a flag alone. If reading the flag shows a real problem, fix it in the same PR. Either
-way, add a row to the table in `plugins/inspector/evals/premerge/README.md` (the flag, and whether it was worth
+way, add its row to the table in `plugins/inspector/evals/premerge/README.md` (the flag, and whether it was worth
 changing something), which is how the check is measured.
+
+**[CI] A file per PR, not a line in a shared one.** That row goes in its own file,
+`plugins/inspector/evals/premerge/rows/<YYYY-MM-DD>-<branch>.md`, and a plugin's changelog entries in
+`plugins/<plugin>/changelog.d/<branch>.md`; the release collates both (`tools/fragments.py collate`). Two open PRs that
+each appended to the table or under `## Unreleased` conflicted on GitHub, which ignores the table's union merge.
+`hygiene.yml` runs `tools/fragments.py check` on every PR but a release.
 
 ## How each rule below is held
 

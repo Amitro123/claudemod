@@ -52,9 +52,12 @@ those the guard is a test that covers the whole family (the route guard's corpus
 - Several culprit answers sit near the cut (0.51 to 0.53), and repeated runs of this model moved answers by up to
   0.13 (`evals/decision-fix`).
 - Not yet measured going forward. The real test is the next changes: run `premerge.py` on each PR before merging
-  and record, per flag, whether reading it found something worth changing. Add rows to the table below.
+  and record, per flag, whether reading it found something worth changing. Add a row as a `rows/` file (below).
 
 ## Going forward
+
+A PR adds its row as its own file, `rows/<YYYY-MM-DD>-<branch>.md` (one table line), and each release moves those rows
+to the end of the table below (`tools/fragments.py collate`): two open PRs appending here conflicted on GitHub.
 
 | Date | Change | Flags | Worth changing? |
 |---|---|---|---|
