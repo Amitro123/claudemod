@@ -1,1 +1,0 @@
-| 2026-12-03 | masking: an escaped quote inside a quoted curl -u credential is part of it (lead 1 of the inspector run of 2026-12-03) | none (4 of 4 answered; typesafe/jev-1.13, $0.0002; run on 86cbfc3) | — |

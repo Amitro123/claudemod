@@ -146,3 +146,8 @@ to the end of the table below (`tools/fragments.py collate`): two open PRs appen
 | 2026-12-03 | a file per PR, not a line in a shared one: fragments for eval rows and changelog entries (second retro R1) | none (4 of 4 answered; typesafe/jev-1.13, $0.0003; run on 073e478) | — |
 | 2026-12-03 | release: inspector 0.11.1, retro 0.4.2, auditor 0.1.2 | none (4 of 4 answered; typesafe/jev-1.13, $0.0002; run on 828b5dd) | — |
 | 2026-12-03 | fragments: a README keeps each folder alive through a collate (found by release #246's CI) | none (4 of 4 answered; typesafe/jev-1.13, $0.0001; run on 6c08f9b) | — |
+| 2026-12-03 | router: a mod that suggests the right claudemod tool at the right moment, once per session, never running one | none (4 of 4 answered; typesafe/jev-1.13, $0.0003; run on ebd37b0) | — |
+| 2026-12-03 | agent-audit: a budget per any unit keeps its unit, not eight listed words (lead 2 of the inspector run of 2026-12-03) | none (4 of 4 answered; typesafe/jev-1.13, $0.0001; run on 34951b2) | — |
+| 2026-12-03 | masking: an escaped quote inside a quoted curl -u credential is part of it (lead 1 of the inspector run of 2026-12-03) | none (4 of 4 answered; typesafe/jev-1.13, $0.0002; run on 86cbfc3) | — |
+| 2026-12-03 | gates run on the commit as CI checks it out: tools/clean_checkout.py | none (4 of 4 answered; typesafe/jev-1.13, $0.0002; run on dd8e13f) | — |
+| 2026-12-03 | distill: every digest names the other copies of its session (lead 3 of the inspector run of 2026-12-03) | none (4 of 4 answered; typesafe/jev-1.13, $0.0001; run on 47ef09c) | — |
