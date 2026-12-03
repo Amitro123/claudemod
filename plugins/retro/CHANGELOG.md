@@ -2,7 +2,6 @@
 
 ## Unreleased
 
-- Fixed (retro of 2026-12-02, R10): Claude Code writes a session to the folder of every working directory it ran in, under the same file name (its session id), and `--find` listed each folder's copy as a session of its own. From the folder holding the fragment, `--find --cwd .` and `--latest` picked a copy with the first 6 of 235 steps and said nothing. A session file (a UUID name) is now listed once, at its largest copy, which holds every message (the lines only the fragment had were queue bookkeeping and the title), and `--find` names the other copies as partial. Files that share any other name are not merged. On that session: the fragment (6 steps) to the whole run (235).
 - Fixed (second retro of 2026-12-01, R2): `agents.py` read "At most 25 tool calls per case" as 25 for the whole agent, so the inspector's 4 queue readers, each of which worked 3 cases, were "over budget (36/25)" and the like. A budget "per case / lead / file ..." keeps its unit (`per` in the JSON); for cases the audit counts the claims plan.py answered `claimed case N` (not the exit status: readers ran `...; echo exit $?`, so a refused claim still exited 0) and judges calls against the budget times that count. When nothing counts the units, it says so and gives no verdict. On that run: 0 readers over, 3 cases and 75 calls each.
 
 ## 0.4.1 (2026-12-02)
