@@ -55,6 +55,11 @@
       "name": "retro",
       "source": "./plugins/retro",
       "description": "Learns from finished runs: routes each lesson to a check, a test, access, guidance, a skill or a model choice, audits sub-agents against their briefs (brief, agent, host or model at fault), and gives sub-agents a shared board of facts with evidence"
+    },
+    {
+      "name": "router",
+      "source": "./plugins/router",
+      "description": "Suggests the right claudemod tool at the right moment (inspector on recurring breakage, factory on a feature request, the pre-merge check after a PR opens, retro after a rough session), once per session; never runs one"
     }
   ]
 }

@@ -1,6 +1,6 @@
 # claudemod: mods for Claude Code
 
-Ten mods, each installed on its own. They also work side by side: each draws its part of the band above the prompt, and the others' parts stay.
+Eleven mods, each installed on its own. They also work side by side: each draws its part of the band above the prompt, and the others' parts stay.
 
 | Mod | What it does |
 |---|---|
@@ -14,6 +14,7 @@ Ten mods, each installed on its own. They also work side by side: each draws its
 | [inspector](#inspector-a-bug-detective-for-the-history) | `/inspector:inspect`: reads what the project promises, traces every fix PR back to the change that broke it, classifies the bugs and writes a case file of what still needs fixing |
 | [auditor](#auditor-an-independent-audit-of-what-was-done) | `/auditor:audit`: an independent read-only audit of deployments, commits, PRs, branches and secrets in the repository, each matched to the record that authorizes it, with a second source behind every yes and no |
 | [retro](#retro-learn-from-a-finished-run) | `/retro:distill` turns a finished run into the changes that keep its lessons (a check, a test, access, guidance, a skill or a model choice, each with evidence and how to verify it); `/retro:agent-audit` checks each sub-agent against its brief and says whether the brief, the agent, the host or the model was at fault; `/retro:board` lets sub-agents share facts with evidence |
+| [router](#router-the-right-tool-at-the-right-moment) | Suggests inspector, the factory, the pre-merge check or retro when the moment calls for one, once per session; never runs one |
 
 Add the marketplace once, then install the ones you want:
 
@@ -541,6 +542,27 @@ A long run that worked out a process by trial and error holds that process, and 
 - **Cursor.** The skills are plain `SKILL.md` folders with stdlib Python 3.9+ scripts. Copy or link `plugins/retro/skills/distill` and `plugins/retro/skills/agent-audit` side by side into `.cursor/skills/` (agent-audit reads its sibling's `transcript.py`), and `plugins/auditor/skills/audit` the same way. Cursor's own transcript folder (`~/.cursor/projects/*/agent-transcripts/`) is searched where it exists; an exported chat always works.
 
 Tests: `python -m pytest plugins/retro/tests`.
+
+## router: the right tool at the right moment
+
+The other mods wait to be asked. router notices when one fits and tells Claude, which suggests it to you in a line. It never runs anything: each hint is context Claude reads beside your prompt or a tool's result, which you don't see, and each comes at most once per session.
+
+| When | Claude is told to suggest |
+|---|---|
+| Your prompt says something keeps breaking ("why does this keep failing", "regression", "root cause", "למה זה שוב נשבר", "תחקור") | `/inspector:inspect`, or its recon mode before changing that seam |
+| Your prompt asks for a new feature ("add a new command", "new feature", "פיצ'ר חדש") | `/factory <feature>` |
+| A pull request was just opened (`gh pr create`, a POST to `repos/<o>/<r>/pulls`, a GitHub MCP `create_pull_request`) | the repository's pre-merge check (here: `premerge.py`, posted as a PR comment, with its eval row) |
+| The fifth tool call of the session failed | `/retro:distill` once the task is done |
+
+Slash commands, denied calls and prompts Claude sends itself are left alone. A suggestion for a mod you haven't installed is one line Claude can skip.
+
+```text
+/plugin install router@claudemod
+```
+
+In Cursor, `.cursor/rules/claudemod.mdc` carries the same table as an Agent Requested rule: Cursor's agent reads it when a request looks like one of these moments.
+
+Tests: `claude plugin test plugins/router`.
 
 ## Developing
 

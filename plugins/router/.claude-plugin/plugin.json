@@ -1,0 +1,12 @@
+{
+  "name": "router",
+  "version": "0.1.0",
+  "description": "Suggests the right claudemod tool at the right moment (inspector, factory, pre-merge check, retro), once per session; never runs one",
+  "author": {
+    "name": "Amit Rosen",
+    "url": "https://github.com/Amitro123"
+  },
+  "repository": "https://github.com/Amitro123/claudemod",
+  "license": "MIT",
+  "types": "./types/index.d.ts"
+}
