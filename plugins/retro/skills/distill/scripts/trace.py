@@ -258,6 +258,8 @@ def main(argv=None) -> int:
     if a.find:
         for f in T.candidates(a.cwd, everywhere=a.everywhere)[:20]:
             print(f)
+            for part in T.partial_copies(f):
+                print(f"  partial copy of the same session: {part}")
         return 0
     path = a.path
     if a.latest or not path:
