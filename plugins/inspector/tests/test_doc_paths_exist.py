@@ -1,9 +1,9 @@
 """Every repository path that live instructions name exists (retro of 2026-12-01, R1).
 
 The invariant: a path written in CLAUDE.md, the README, a skill (`.claude/skills/`, `plugins/*/skills/`), an agent file,
-a plugin README or a Cursor rule (`.cursor/rules/**/*.mdc`) points at a file or folder that is there. Moving the audit to the auditor plugin (#227) moved
-`tests/test_scan_matrix.py`, and CLAUDE.md:37 and fix-issue's step 4 still sent the reader to
-`plugins/inspector/tests/test_scan_matrix.py`. A test that knows the old names (`test_no_stale_audit_names.py`) can't
+a plugin README or a Cursor rule (`.cursor/rules/**/*.mdc`) points at a file or folder that is there. Moving the audit
+to the auditor plugin (#227) moved `tests/test_scan_matrix.py`, and CLAUDE.md:37 and fix-issue's step 4 still sent
+the reader to `plugins/inspector/tests/test_scan_matrix.py`. A test that knows the old names (`test_no_stale_audit_names.py`) can't
 see a moved file; this one doesn't need to know what moved.
 
 Checked: a path starting with `plugins/` (rooted at the repository: unambiguous), and `scripts/...` or `references/...`
