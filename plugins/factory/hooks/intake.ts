@@ -5,6 +5,7 @@
 import type { Intake, IntakeVerdict, Risk, Role, Run, Surface } from '../types'
 import type { Changed } from './route'
 import type { FactoryConfig } from './config'
+import { PROCESS_ASK } from './kaizen'
 
 // ---------- the intake's question ----------
 
@@ -25,6 +26,7 @@ export function intakePrompt(run: Pick<Run, 'feature' | 'worktree' | 'intakeAnsw
     '- REJECT: not worth building here (already done, out of the project\'s scope, harmful, or too vague to ask about). Say why.',
     'Risk: low (a local change, easy to undo: copy, docs, a small fix), medium (behaviour in one area), high (data, money, auth, many modules, migrations, anything hard to undo).',
     'Surfaces: ui when it changes what a user sees or does on a screen; security when it touches auth, permissions, secrets, untrusted input, crypto, or what a user can reach. Both, one or none.',
+    PROCESS_ASK,
     'End your answer with exactly:',
     'INTAKE: ACCEPT or INTAKE: NEEDS-INFO or INTAKE: REJECT',
     'RISK: low or medium or high',

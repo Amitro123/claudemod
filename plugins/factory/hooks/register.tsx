@@ -92,6 +92,8 @@ import {
   progressNote,
   resumePrompt,
 } from './flow'
+import { KAIZEN_FILE, kaizenBlock, parseProcess, processLine } from './kaizen'
+import type { ProcessRole } from './kaizen'
 import { intakeNote, intakePrompt, linesByFile, parseIntake, reviewPlan, ROUTED_MODELS, touchesUi } from './intake'
 import { acceptComment, answeredSince, askComment, escalateComment, issueFeature, issueFile, LABEL, NEEDS_HUMAN_LABEL, NEEDS_INFO_LABEL, parseQueue, parseRestIssue, parseRestIssueList, queueLines, queueText, refusal, rejectComment } from './issues'
 import type { Issue, Queue, QueueState } from './issues'
@@ -314,6 +316,12 @@ async function spawnRole($: EngineInterface, rid: string, role: Role, prompt: st
     const [log, status] = await Promise.all([git($, ['log', '--oneline', `${r.base}..HEAD`], r.worktree), git($, ['status', '--porcelain', '-uall'], r.worktree)])
     const note = progressNote(log.exitCode === 0 ? log.stdout : '', status.exitCode === 0 ? status.stdout : '', [r.specFile])
     if (note) prompt = `${note}\n\n${prompt}`
+  }
+  // The intake and the spec-writer see the process failures earlier runs recorded (quoted as data). Added
+  // to the prompt sent, never to `job`, which a retry on the session's model starts from: once only.
+  if (role === 'intake' || role === 'spec') {
+    const block = kaizenBlock(await $.fs.read(`${rootOf(r)}/${KAIZEN_FILE}`).then(t => String(t), () => ''))
+    if (block) prompt = `${prompt}\n\n${block}`
   }
   const skills = skillsOf(role)
   if (skills.length) prompt = `${skillsLine(skills)}\n\n${prompt}`
@@ -1366,6 +1374,23 @@ async function keepNotChecked($: EngineInterface, r: Run, root: string) {
   else $.ui.toast(`Factory: couldn't open the not-checked issue: ${tailOf(made.stderr, 1)}`)
 }
 
+// An agent's PROCESS: marker (a failure of the factory's process, not of the feature's code), kept: a line
+// in .factory/kaizen.jsonl, which later runs' intake and spec-writer read. One entry per answer at most.
+// Never throws and never blocks the run.
+async function keepProcess($: EngineInterface, r: Run, role: ProcessRole, answer: string) {
+  const note = parseProcess(answer)
+  if (!note) return
+  try {
+    const line = processLine(r, role, note, new Date(await $.clock.now()).toISOString())
+    const file = `${rootOf(r)}/${KAIZEN_FILE}`
+    const before = await $.fs.read(file).then(t => String(t), () => '')
+    await $.fs.write(file, `${before}${before && !before.endsWith('\n') ? '\n' : ''}${line}\n`).catch(() => {})
+    await record($, r.slug, 'process failure', `${note.text}${note.why ? `\n\nWhy it isn't a code bug: ${note.why}` : ''}`)
+  } catch {
+    // Keeping the note is worth less than finishing the run.
+  }
+}
+
 // Every outcome recorded in this repository, added up: what the status says of how far reviews hold.
 async function repoOutcomes($: EngineInterface, root: string): Promise<string> {
   const text = await $.fs.read(`${root}/.factory/findings.jsonl`).then(t => String(t), () => '')
@@ -1656,6 +1681,10 @@ async function onAgentDone($: EngineInterface, rid: string, agentId: string, ans
   }
   const models = `Model asked: ${spawn?.asked ?? 'unknown (spawned before a reload)'}; ran on: ${[...(ranOn.get(agentId) ?? [])].join(', ') || 'no step seen'}.`
   await record($, rid, spawn?.review ? `${spawn.review} review` : describe(role, r), `${models}\n\n${why ? `Stopped: ${why}.${answer.trim() ? `\n\n${answer}` : ''}` : answer}`)
+  // A process failure the intake, the builder or the approver named, in that role's own phase (a stale
+  // agent's answer isn't kept). It changes nothing about the run's flow.
+  const phaseOf: Partial<Record<Role, Phase>> = { intake: 'intake', builder: 'build', approver: 'approve' }
+  if (phaseOf[role] && r.phase === phaseOf[role]) await keepProcess($, r, role as ProcessRole, answer)
   if (role === 'intake') return r.phase === 'intake' ? onIntake($, rid, answer, why) : undefined
   if (role === 'spec') return r.phase === 'spec' ? onSpec($, rid, answer, why) : undefined
   if (role === 'builder') {
