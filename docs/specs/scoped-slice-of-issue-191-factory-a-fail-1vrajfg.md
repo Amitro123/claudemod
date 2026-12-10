@@ -179,7 +179,7 @@ Each is a test in `plugins/factory/tests/factory.test.tsx`, written first and sh
    `CANNOT FIX: npm test -- needs a Postgres server this machine doesn't have`: the run blocks with a band text
    matching `/builder says it can't fix npm test: needs a Postgres server/` (not `still fail after`), the note
    is in `checksNote`/status, and after `/factory retry` the checks rerun, no builder prompt is spawned or sent
-   for `npm test`, and the run blocks again with the claim. A claim never moves the run to review.
+   for the npm test check, and the run blocks again with the claim. A claim never moves the run to review.
 5. **A claim for a check not sent is ignored.** A first build's answer with `CANNOT FIX: npm test -- ...`
    (no checks were sent) does not stop the fix pass: the builder is sent `expected 429` as today.
 6. **Notes and stats.** For criterion 1, `statsReport` contains `failed for a reason outside the change (not
@@ -190,7 +190,7 @@ Each is a test in `plugins/factory/tests/factory.test.tsx`, written first and sh
    null; `No module named 'mypkg.sub'` -> null; module dir in `changed` -> null); rule 2 (exit 2 with `ERROR
    collecting` -> env; exit 1 with the same text -> null; exit 2 with `SyntaxError` -> null); rule 3 (`sh: 1:
    jest: not found` -> env; `'jest' is not recognized as an internal or external command` -> env; `./x.sh: not
-   found` -> null); rule 4 (`claude plugin test plugins/x` + `no hooks module to load` -> env); an assertion
+   found` -> null); rule 4 (the plugin test of plugins/x + `no hooks module to load` -> env); an assertion
    failure `expected 429` -> null; a changed path in the output -> null for each rule.
 8. **Claim parser table.** `parseCannotFix`: a matching line; backticked command; `—` and `:` separators;
    a command not in `sent` -> dropped; no why -> dropped; a newline/control characters/400-char why -> one line,
