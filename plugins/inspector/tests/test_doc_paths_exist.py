@@ -1,7 +1,7 @@
 """Every repository path that live instructions name exists (retro of 2026-12-01, R1).
 
-The invariant: a path written in CLAUDE.md, the README, a skill (`.claude/skills/`, `plugins/*/skills/`), an agent file
-or a plugin README points at a file or folder that is there. Moving the audit to the auditor plugin (#227) moved
+The invariant: a path written in CLAUDE.md, the README, a skill (`.claude/skills/`, `plugins/*/skills/`), an agent file,
+a plugin README or a Cursor rule (`.cursor/rules/**/*.mdc`) points at a file or folder that is there. Moving the audit to the auditor plugin (#227) moved
 `tests/test_scan_matrix.py`, and CLAUDE.md:37 and fix-issue's step 4 still sent the reader to
 `plugins/inspector/tests/test_scan_matrix.py`. A test that knows the old names (`test_no_stale_audit_names.py`) can't
 see a moved file; this one doesn't need to know what moved.
@@ -29,7 +29,7 @@ SKILL_RELATIVE = re.compile(r"^(?:scripts|references)/[\w.-]+$")
 def corpus(root: Path) -> list[Path]:
     return [p for p in [root / "CLAUDE.md", root / "README.md", *root.glob(".claude/skills/**/*.md"),
                         *root.glob("plugins/*/skills/**/*.md"), *root.glob("plugins/*/agents/*.md"),
-                        *root.glob("plugins/*/README.md")] if p.is_file()]
+                        *root.glob("plugins/*/README.md"), *root.glob(".cursor/rules/**/*.mdc")] if p.is_file()]
 
 
 def skill_folder(f: Path) -> Path | None:
@@ -109,7 +109,32 @@ def test_the_corpus_reaches_each_kind_of_doc():
     """A guard on the guard: if a glob rotted, the repository test below would pass on an empty corpus."""
     names = {p.relative_to(ROOT).as_posix() for p in corpus(ROOT)}
     assert {"CLAUDE.md", "README.md", ".claude/skills/fix-issue/SKILL.md", "plugins/auditor/skills/audit/SKILL.md",
-            "plugins/inspector/agents/verifier.md", "plugins/inspector/skills/inspect/references/labels.md"} <= names
+            "plugins/inspector/agents/verifier.md", "plugins/inspector/skills/inspect/references/labels.md",
+            ".cursor/rules/claudemod.mdc"} <= names
+
+
+# Cursor rule files are agent-read instructions (README: "Cursor's agent reads `.cursor/rules/claudemod.mdc`"). These
+# go through corpus(), not straight to stale_paths(): a file corpus() never selects is never checked.
+CURSOR_ROWS = [
+    # (rule file, its text, the stale entry expected or None, why this row)
+    (".cursor/rules/x.mdc", "see `plugins/a/tests/test_gone.py`\n",
+     ".cursor/rules/x.mdc:1: plugins/a/tests/test_gone.py", "the reported shape: a rule naming a missing path"),
+    (".cursor/rules/x.mdc", "see `plugins/a/tests/test_m.py`\n", None,
+     "the control: the rule is selected and a path that exists is not flagged"),
+    (".cursor/rules/sub/y.mdc", "see `plugins/a/tests/test_gone.py`\n",
+     ".cursor/rules/sub/y.mdc:1: plugins/a/tests/test_gone.py", "a nested rule folder, which Cursor allows"),
+    (".cursor/rules/x.mdc", "---\ndescription: a rule\nalwaysApply: true\n---\n\nsee `plugins/a/tests/test_gone.py`\n",
+     ".cursor/rules/x.mdc:6: plugins/a/tests/test_gone.py", "front matter above the line, the shape of a real rule"),
+]
+
+
+@pytest.mark.parametrize("doc,text,expected,why", CURSOR_ROWS, ids=[r[3] for r in CURSOR_ROWS])
+def test_a_cursor_rule_is_in_the_corpus(tree, doc, text, expected, why):
+    f = tree / doc
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text(text, encoding="utf-8")
+    stale = stale_paths(tree, corpus(tree))
+    assert stale == ([expected] if expected else []), (why, stale)
 
 
 def test_live_docs_name_only_paths_that_exist():
