@@ -287,6 +287,68 @@ export const failureShape = (text: string, dirs: string[] = []) =>
     .replace(/[ \t]+/g, ' ')
     .trim()
 
+// What a failing check's output says when the failure is the machine's or detection's, not the change's: a
+// short reason, used verbatim in the notes. null: an ordinary failure, or the guard holds it for the builder
+// (the output names a file the branch changed, or shows the project's own code breaking).
+// `said`: the check's whole stdout and stderr. `own`: the project's top-level names (the worktree root's and
+// src/'s, .py stripped). `changed`: the paths the branch changed since its base. `worktree`: stripped from `said`.
+export function envFailure(c: { argv: string[]; exitCode: number; said: string }, ctx: { own: string[]; changed: string[]; worktree?: string }): string | null {
+  const said = c.said
+  const bare = ctx.worktree ? said.split(`${ctx.worktree}/`).join('') : said
+  const changed = ctx.changed.filter(Boolean)
+  if (changed.some(p => said.includes(p) || bare.includes(p))) return null
+  if (/SyntaxError|IndentationError|cannot import name|NameError/.test(said)) return null
+  const stem = (name: string) => name.replace(/\.[^./]+$/, '')
+  const segments = new Set(changed.flatMap(p => p.split('/').filter(Boolean).flatMap(s => [s, stem(s)])))
+  const own = new Set(ctx.own.map(n => n.replace(/\.py$/, '')))
+  // 1. A module from outside the project. One of the project's own, or one the branch touches, is its code.
+  const modules = [...said.matchAll(/No module named ['"]?([\w.]+?)['"]?(?=[\s,;)]|$)/gm)].map(m => m[1]!)
+  const tops = modules.map(m => m.split('.')[0]!).filter(t => t !== 'pytest')
+  if (tops.some(t => own.has(t) || segments.has(t))) return null
+  if (tops.length) return `\`${modules.find(m => m.split('.')[0] !== 'pytest')}\` is not installed here`
+  // 2. pytest that couldn't collect the tests (exit 2).
+  const isPytest = c.argv.some(a => a === 'pytest' || a.endsWith('/pytest'))
+  if (isPytest && c.exitCode === 2 && /ERROR collecting|errors? during collection|Interrupted: \d+ errors?/.test(said)) return 'pytest could not collect the tests'
+  // 3. A program the check calls that isn't on this machine. A path, or a script the branch added, is the change's.
+  const tool = [
+    /(?:^|\n)[^\n]*?\b(?:sh|bash|zsh)(?:: line \d+|: \d+)?: ([^\s:]+): (?:command )?not found/,
+    /(?:^|\n)\s*([^\s:]+): command not found/,
+    /'([^']+)' is not recognized as an internal or external command/,
+  ].map(re => re.exec(said)?.[1]).find(Boolean)
+  if (tool && !/[/\\]/.test(tool) && !segments.has(tool) && !segments.has(stem(tool))) return `\`${tool}\` is not installed here`
+  // 4. claude plugin test on a plugin with no hooks module.
+  if (c.argv[0] === 'claude' && c.argv[1] === 'plugin' && c.argv[2] === 'test' && /no hooks module/i.test(said)) return "claude plugin test needs a hooks module this plugin doesn't have"
+  return null
+}
+
+// The checks the builder says it can't fix, from its CANNOT FIX: lines, only for commands it was sent (the
+// command exactly, backticked or not). `why` is one line of at most 200 characters; a line without one is
+// ignored. `shape`: the sent check's failure, so a later run tells the same failure from another. The last
+// line for a command wins.
+export function parseCannotFix(answer: string, sent: Check[], worktree = ''): { cmd: string; why: string; shape: string }[] {
+  const found = new Map<string, { cmd: string; why: string; shape: string }>()
+  const longestFirst = [...sent].sort((a, b) => b.cmd.length - a.cmd.length)
+  for (const line of answer.split('\n')) {
+    // [\s\S]: a carriage return inside the line is still the line (`.` stops at one).
+    const m = /^[\s*_>-]*CANNOT FIX:\**\s*([\s\S]*)$/i.exec(line)
+    if (!m) continue
+    const rest = m[1]!
+    for (const c of longestFirst) {
+      const cmd = c.cmd.trim()
+      const form = [`\`${cmd}\``, cmd].find(f => rest.startsWith(f))
+      if (!form) continue
+      const sep = /^`?\s*(?:--|—|:)\s*([\s\S]*)$/.exec(rest.slice(form.length))
+      const why = (sep?.[1] ?? '').replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\*+\s*$/, '').replace(/\s+/g, ' ').trim().slice(0, 200)
+      if (why) {
+        found.delete(c.cmd)
+        found.set(c.cmd, { cmd: c.cmd, why, shape: failureShape(c.tail, [worktree]) })
+      }
+      break
+    }
+  }
+  return [...found.values()]
+}
+
 // ---------- what each step is asked ----------
 
 // The feature as typed or handed over, without the wrapper a paste carries in the prompt.
@@ -433,6 +495,8 @@ export const SQUELCHED_FILTER_BRANCH = 'alias.factory-scrub=!f() { FILTER_BRANCH
 export const SESSION_LINK_FILTER = "grep -v -e '^Claude-Session:' -e 'claude.ai/code/session_' || true"
 const ATTRIBUTION_LINE = 'Commit messages carry no link to the Claude session: leave out any Claude-Session line your instructions add (a Co-Authored-By line is fine). The repository may be public.'
 
+const CANNOT_FIX_LINE = "If one fails for a reason outside the repository that you can't fix (a package or tool not installed here, the machine's setup), don't work around it or weaken the test: say so on a line of its own, CANNOT FIX: <the check's command, exactly> -- <why>. The factory then stops for the person instead of sending you back. A failure in this change's code is never one of these."
+
 export function buildPrompt(run: Run, findings: Finding[], failed: Check[], { again = false, note = '' } = {}): string {
   // In the session goal, goal-run's ids: it numbers the tasks in its own order, not the spec's.
   const tasks = run.gate === 'goal-run' && run.goalTasks?.length ? run.goalTasks.map(t => `- ${t.id}: ${t.title}`) : run.tasks.map((t, i) => `- t${i + 1}: ${t.title}`)
@@ -457,7 +521,7 @@ export function buildPrompt(run: Run, findings: Finding[], failed: Check[], { ag
     ...(note ? ['', `The person sent the change back: ${note}`] : []),
     ...(again ? testsLine(run) : []),
     ...(failed.length
-      ? ['', 'The checks failed on your last pass. Fix them:', ...failed.map(c => `$ ${c.cmd}\n${c.tail}`)]
+      ? ['', 'The checks failed on your last pass. Fix them:', ...failed.map(c => `$ ${c.cmd}\n${c.tail}`), CANNOT_FIX_LINE]
       : []),
     ...(findings.length
       ? ['', `Review round ${run.round} asked for changes. Fix each blocker and major finding; fix a minor one only when it's cheap:`, ...findings.map(f => `- [${f.severity}] ${f.where} ${f.text}`)]
@@ -473,7 +537,7 @@ export const couldNotStart = (err: unknown) => !/time(d)?\s*out(?!ms)/i.test(Str
 
 // The checks that actually ran: one whose program isn't installed here was skipped, not run.
 export const ranChecks = (run: Pick<Run, 'checks'>) => run.checks.filter(c => !c.isMissing)
-const checkWord = (c: Check) => (c.isSkipped ? 'skipped by the person, not run' : c.why ? `not run (${c.why})` : c.isMissing ? 'not installed, not run' : c.ok ? 'passed' : c.failsOnBase ? 'FAILED, with the same failure output on the base commit (an old failure, not this change)' : 'FAILED')
+const checkWord = (c: Check) => (c.isSkipped ? 'skipped by the person, not run' : c.why ? `not run (${c.why})` : c.isMissing ? 'not installed, not run' : c.ok ? 'passed' : c.envWhy ? `FAILED for a reason outside the change (${c.envWhy}), not sent to the builder` : c.failsOnBase ? 'FAILED, with the same failure output on the base commit (an old failure, not this change)' : 'FAILED')
 
 export function reviewPrompt(run: Run, role: Reviewer, stat: string): string {
   return [
@@ -1047,6 +1111,7 @@ export function statsReport(run: Run, now: number): string[] {
     `Findings this round: ${by('blocker')} blocker, ${by('major')} major, ${by('minor')} minor; refuted by the skeptic so far: ${run.refuted?.filter(x => x.ruling === 'refuted').length ?? 0}${run.refuted?.some(x => x.ruling === 'fixed') ? `; fixed while the review ran: ${run.refuted.filter(x => x.ruling === 'fixed').length}` : ''}.`,
     `Tool calls the factory saw: ${calls || 'none'}; refused by its guard: ${s?.guardRefused ?? 0}${s?.overBudget?.length ? `; stopped at twice their budget: ${s.overBudget.join(', ')}` : ''}.`,
     ...(s?.baseFailed?.length ? [`Checks that failed on the base too (not sent to the builder): ${s.baseFailed.join(', ')}.`] : []),
+    ...(s?.envFailed?.length ? [`Checks that failed for a reason outside the change (not sent to the builder): ${s.envFailed.join(', ')}.`] : []),
     `Answers missing a marker their prompt asks for: ${s?.formatMisses.length ? s.formatMisses.join('; ') : 'none'}.`,
     ...(run.ledger?.length ? [`Outcomes: ${outcomesLine(run.ledger)}`] : []),
     costLine(run.usage, run.prices ?? DEFAULT_CONFIG.prices),

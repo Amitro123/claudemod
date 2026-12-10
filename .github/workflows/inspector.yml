@@ -2,9 +2,9 @@ name: inspector, auditor and retro skills
 
 on:
   push:
-    paths: ['plugins/inspector/**', 'plugins/auditor/**', 'plugins/retro/**', '.github/workflows/inspector.yml', 'CLAUDE.md', 'README.md', '.claude/skills/**', 'plugins/*/skills/**', 'plugins/*/agents/**']
+    paths: ['plugins/inspector/**', 'plugins/auditor/**', 'plugins/retro/**', '.github/workflows/inspector.yml', 'CLAUDE.md', 'README.md', '.claude/skills/**', 'plugins/*/skills/**', 'plugins/*/agents/**', '.cursor/rules/**']
   pull_request:
-    paths: ['plugins/inspector/**', 'plugins/auditor/**', 'plugins/retro/**', '.github/workflows/inspector.yml', 'CLAUDE.md', 'README.md', '.claude/skills/**', 'plugins/*/skills/**', 'plugins/*/agents/**']
+    paths: ['plugins/inspector/**', 'plugins/auditor/**', 'plugins/retro/**', '.github/workflows/inspector.yml', 'CLAUDE.md', 'README.md', '.claude/skills/**', 'plugins/*/skills/**', 'plugins/*/agents/**', '.cursor/rules/**']
 
 jobs:
   pytest:

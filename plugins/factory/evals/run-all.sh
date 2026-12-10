@@ -14,6 +14,7 @@ MAX_COST="${MAX_COST:-1.5}"                  # USD per case (both arms together)
 ABLATION="${ABLATION:-with-without}"
 THRESHOLD="${THRESHOLD:-0.7}"
 OUT="evals/results"; mkdir -p "$OUT"
+CHECK="../inspector/evals/check_eval_output.py"   # the shared completeness checker, used in place (no copy)
 TOOL_ARGS=(--allow-tools Bash Edit Write)
 # ALLOW_TOOLS=none drops all grants; ALLOW_TOOLS="Edit Write" (no Bash) works without socat. NOTE: spec-* cases must write
 # .factory/spec.md and declare no allowed_tools in case.yaml, so they need Write granted; with none their file graders throw.
@@ -23,14 +24,22 @@ MODEL_ARGS=(); [ -n "${MODEL:-}" ] && MODEL_ARGS=(--model "$MODEL")
 
 if [ "$#" -gt 0 ]; then IDS=("$@"); else IDS=(); for d in evals/*/case.yaml; do IDS+=("$(basename "$(dirname "$d")")"); done; fi
 
+failed=0
 for id in "${IDS[@]}"; do
   echo "=== $id"
+  rm -f "$OUT/out-${id}.json"               # a stale result from an earlier run must never pass for this one
+  rc=0
   # Bash/Edit/Write are granted to every case; read-only cases never list them in allowed_tools.
   claude plugin eval . --case "${id}*" --runs "$RUNS" --max-cost-usd "$MAX_COST" \
     --ablation "$ABLATION" --scaffold --no-publish --trust-plugin --threshold "$THRESHOLD" \
     "${MODEL_ARGS[@]}" --json "$OUT/out-${id}.json" "${TOOL_ARGS[@]}" "${KEEP_ARGS[@]}" \
-    > "$OUT/log-${id}.txt" 2>&1
-  echo "exit $?  (log: $OUT/log-${id}.txt)"
+    > "$OUT/log-${id}.txt" 2>&1 || rc=$?
+  echo "exit $rc  (log: $OUT/log-${id}.txt)"
+  [ "$rc" -eq 0 ] || failed=1
+  # Exit 0 is not enough: the result must hold every requested arm and run, each scored and graded.
+  # A missing checker makes python exit 2, which also counts as a failure.
+  python3 "$CHECK" --json "$OUT/out-${id}.json" --case-prefix "$id" \
+    --arms "$ABLATION" --runs "$RUNS" || failed=1
 done
 
 python3 - "$OUT" "${IDS[@]}" <<'PYEOF'
@@ -53,3 +62,7 @@ print("\n%-52s %6s %6s %6s %6s" % ("case", "WITH", "W/OUT", "delta", "pass"))
 for r in rows:
     print("%-52s %6s %6s %6s %6s" % r)
 PYEOF
+if [ "$failed" -ne 0 ]; then
+  echo "FAILED: at least one case failed or is incomplete; the table above is not release evidence." >&2
+  exit 1
+fi
