@@ -14,6 +14,9 @@ export type FactoryConfig = {
   surfaceReviewers: Record<Surface, Record<string, string>>
   // Globs (`*` crosses folders too) of files a run's branch may not modify or delete; adding is fine.
   protectedPaths: string[]
+  // Globs of files whose change always needs a person, whatever the approver decides: an APPROVE over a
+  // branch that touches one escalates (escalationHits). [] turns this floor off.
+  escalatePaths: string[]
   // USD per million tokens, by model id or family (opus, sonnet, haiku, fable).
   prices: Record<string, Price>
   // Tool calls per agent of a role: its prompt says the number, and past twice that every further call is
@@ -22,12 +25,30 @@ export type FactoryConfig = {
   warnings: string[]
 }
 
+// The files whose change always reaches a person (escalationHits): a pattern with a `/` is matched
+// against the whole path, one without against each folder and file name.
+export const DEFAULT_ESCALATE_PATHS: readonly string[] = [
+  // CI: what runs with the repository's secrets and decides what is checked.
+  '.github/workflows/*', '.github/actions/*', '.gitlab-ci.yml', '.gitlab-ci.yaml', '.circleci/*', '.buildkite/*',
+  'Jenkinsfile', 'azure-pipelines.yml', 'bitbucket-pipelines.yml',
+  // Dependency manifests: new code from outside the repository.
+  'package.json', 'pyproject.toml', 'requirements*.txt', 'Pipfile', 'setup.py', 'setup.cfg', 'Cargo.toml', 'go.mod',
+  'Gemfile', 'composer.json', 'pom.xml', 'build.gradle', 'build.gradle.kts',
+  // Lockfiles: the exact versions that get installed.
+  'package-lock.json', 'npm-shrinkwrap.json', 'yarn.lock', 'pnpm-lock.yaml', 'bun.lock', 'bun.lockb', 'poetry.lock',
+  'uv.lock', 'Pipfile.lock', 'Cargo.lock', 'go.sum', 'Gemfile.lock', 'composer.lock',
+  // Secrets and auth.
+  '.env', '.env.*', '*.pem', '*.key', '*.p12', '*.pfx', 'id_rsa*', 'id_ecdsa*', 'id_ed25519*', '.npmrc', '.pypirc',
+  '.netrc', '*secret*', '*credential*', 'auth', 'auth.*', 'oauth*',
+]
+
 // The defaults: the table from the factory's design. The builder always runs on opus; a diff that
 // calls for depth still moves the code reviewer to opus and adds the security reviewer (reviewPlan).
 export const DEFAULT_CONFIG: FactoryConfig = {
   routing: { low: 'haiku', medium: 'sonnet', high: 'sonnet' },
   surfaceReviewers: { ui: { ux: 'sonnet', 'ui-design': 'haiku' }, security: { security: 'opus' } },
   protectedPaths: [],
+  escalatePaths: [...DEFAULT_ESCALATE_PATHS],
   // Published API list prices, per million tokens; cache writes at the 5-minute rate.
   prices: {
     fable: { input: 10, output: 50, cacheWrite: 12.5, cacheRead: 0.25 },
@@ -91,6 +112,22 @@ export function parseConfig(text: string | null): FactoryConfig {
     if (Array.isArray(paths) && paths.every(p => typeof p === 'string' && p.trim())) out.protectedPaths = (paths as string[]).map(p => p.trim().replace(/^\.\//, ''))
     else warn('protected_paths is not a list of globs')
   }
+  // A wrong value never removes the floor: it warns and the defaults stay. Only a well-formed [] turns it off.
+  const globs = (v: unknown): string[] | null =>
+    Array.isArray(v) && v.every(p => typeof p === 'string' && p.trim()) ? (v as string[]).map(p => p.trim().replace(/^\.\//, '')) : null
+  const escalate = raw.escalate_paths ?? raw.escalatePaths
+  if (escalate !== undefined) {
+    const list = globs(escalate)
+    if (list) out.escalatePaths = list
+    else warn('escalate_paths is not a list of globs')
+  }
+  const extra = raw.escalate_paths_extra ?? raw.escalatePathsExtra
+  if (extra !== undefined) {
+    const list = globs(extra)
+    if (list) {
+      for (const p of list) if (!out.escalatePaths.includes(p)) out.escalatePaths.push(p)
+    } else warn('escalate_paths_extra is not a list of globs')
+  }
   const prices = raw.prices_usd_per_mtok ?? raw.prices
   if (isObj(prices)) {
     for (const [model, p] of Object.entries(prices)) {
@@ -137,6 +174,44 @@ export function protectedHits(nameStatusZ: string, patterns: readonly string[]):
     i += /^[RC]/.test(status) ? 2 : 1
     if (status.startsWith('A') || !old) continue
     if (patterns.some(p => globMatch(old, p))) hits.push(`${status[0]} ${old}`)
+  }
+  return hits
+}
+
+// ---------- escalation paths ----------
+
+// Case-insensitive; `*` and `?` are wildcards and `**` is the same as `*`. A pattern with a `/` is
+// matched against the whole path (anchored, `*` crossing folders); one without, against each folder
+// and file name, where `*` stays within the name.
+function escalateMatch(path: string, pattern: string): boolean {
+  const re = (seg: boolean) =>
+    new RegExp(`^${pattern.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*+/g, seg ? '[^/]*' : '.*').replace(/\?/g, seg ? '[^/]' : '.')}$`, 'i')
+  if (pattern.includes('/')) return re(false).test(path)
+  const one = re(true)
+  return path.split('/').some(s => one.test(s))
+}
+
+// The branch's changes (git diff --name-status -z) that always need a person: every status counts, a
+// new file too, and a rename or copy by both its names. One entry per path, in diff order, with the
+// first pattern that matched it.
+export function escalationHits(nameStatusZ: string, patterns: readonly string[]): { path: string; pattern: string }[] {
+  if (!patterns.length) return []
+  const f = nameStatusZ.split('\0')
+  const hits: { path: string; pattern: string }[] = []
+  const seen = new Set<string>()
+  for (let i = 0; i < f.length; i++) {
+    const status = f[i]!
+    if (!status) continue
+    const two = /^[RC]/.test(status)
+    const paths = (two ? [f[i + 1], f[i + 2]] : [f[i + 1]]).filter((p): p is string => !!p)
+    i += two ? 2 : 1
+    for (const path of paths) {
+      if (seen.has(path)) continue
+      const pattern = patterns.find(p => escalateMatch(path, p))
+      if (pattern === undefined) continue
+      seen.add(path)
+      hits.push({ path, pattern })
+    }
   }
   return hits
 }

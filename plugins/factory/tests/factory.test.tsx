@@ -7,7 +7,7 @@ import { buildPrompt, extrasFrom, ledgerOf, LENSES, outcomesLine, prCommands, pr
 import type { Run } from '../types'
 import { posix } from './support/posix'
 import { linesByFile, parseIntake, reviewPlan, touchesUi } from '../hooks/intake'
-import { costLine, DEFAULT_CONFIG, globMatch, parseConfig, protectedHits } from '../hooks/config'
+import { costLine, DEFAULT_CONFIG, DEFAULT_ESCALATE_PATHS, escalationHits, globMatch, parseConfig, protectedHits } from '../hooks/config'
 import { issueFile, parsePages, parseRestIssue, parseRestIssueList, queueLines, refusal, trustedComments, type Issue } from '../hooks/issues'
 import { parseBuilderTests as builderTestsOf, nextActionsOf, forbidsPush, parseBuilderTests, parseNotChecked, parseUnderstood, summaryOf } from '../hooks/flow'
 import { cleanFeature, couldNotStart, detectChecks, detectSetup, leftOut, neverCommit, slugOf, untrackedOf, modelsFor, parseDecision, parseSize, parseSkills, progressNote, titleOf, parseTasks, parseVerdict, planPrompt, specPrompt, splitChecks } from '../hooks/flow'
@@ -152,8 +152,9 @@ function engine(on: On, { hold = '', goalRun = true, fails = 0, files = ['packag
     if (remoteBase && cmd === 'git merge-base --is-ancestor fff111 HEAD') return { value: { exitCode: 1, stdout: '', stderr: '' } } as never
     if (cmd === `git merge --no-edit origin/${branch}` && mergeFails) return { value: { exitCode: 1, stdout: 'CONFLICT (content): Merge conflict in src/mw.ts', stderr: '' } } as never
     if (cmd.startsWith('git rev-parse --verify')) return { value: { exitCode: 1, stdout: '', stderr: '' } } as never
-    // The branch's changed files for the review route (`changedFiles`, name-status -z).
-    if (cmd.startsWith('git diff --name-status -z')) return ok(changedFiles)
+    // The branch's changed files for the review route and the path floor (`changedFiles`, name-status -z);
+    // `outputs` can override one (a test may set it mid-run, to fail only a later call).
+    if (cmd.startsWith('git diff --name-status -z')) return outputs[cmd] ? ({ value: outputs[cmd] } as never) : ok(changedFiles)
     if (cmd.startsWith('git ') && outputs[cmd]) return { value: outputs[cmd] } as never
     if (cmd.startsWith('git ')) return ok()
     // `issues`: GitHub's REST API through gh, by number (REST-shaped fixtures; an issue's `thread` is
@@ -3052,6 +3053,77 @@ describe('the intake decides before the spec (intake on)', () => {
     expect(costLine({ 'claude-opus-5-5': { input: 1e6, output: 1e5, cacheWrite: 0, cacheRead: 0 }, m: { input: 5, output: 5, cacheWrite: 0, cacheRead: 0 } }, DEFAULT_CONFIG.prices)).toBe('Cost: $6.00 API-equivalent (claude-opus-5-5 $6.00; no price for m).')
   })
 
+  test('escalate_paths: the defaults, a replacement, an addition, [] and a wrong value', () => {
+    expect(parseConfig(null).escalatePaths).toEqual([...DEFAULT_ESCALATE_PATHS])
+    for (const p of ['.github/workflows/*', 'package.json', 'pyproject.toml', 'requirements*.txt', 'Cargo.toml', 'go.mod', 'package-lock.json', 'yarn.lock', 'pnpm-lock.yaml', 'poetry.lock', 'Cargo.lock', 'go.sum', '.env', '*.pem', '*secret*', '*credential*']) expect(DEFAULT_ESCALATE_PATHS).toContain(p)
+    const extra = parseConfig('{"escalate_paths_extra":["plugins/factory/*"]}')
+    expect(extra.escalatePaths).toEqual([...DEFAULT_ESCALATE_PATHS, 'plugins/factory/*'])
+    expect(extra.warnings).toEqual([])
+    const replaced = parseConfig('{"escalate_paths":["./a/*"," b "]}')
+    expect(replaced.escalatePaths).toEqual(['a/*', 'b'])
+    expect(replaced.warnings).toEqual([])
+    expect(parseConfig('{"escalate_paths":["a/*"]}').escalatePaths).toEqual(['a/*'])
+    const off = parseConfig('{"escalate_paths":[]}')
+    expect(off.escalatePaths).toEqual([])
+    expect(off.warnings).toEqual([])
+    // camelCase aliases, the extra on top of a replacement, and a duplicate not repeated.
+    expect(parseConfig('{"escalatePaths":["a/*"],"escalatePathsExtra":["a/*","b"]}').escalatePaths).toEqual(['a/*', 'b'])
+    // A wrong value never removes the floor: a warning, and the defaults stay.
+    for (const [text, w] of [['{"escalate_paths":"x"}', 'escalate_paths is not'], ['{"escalate_paths_extra":[1]}', 'escalate_paths_extra is not'], ['{"escalate_paths":["a",""]}', 'escalate_paths is not'], ['{"escalate_paths_extra":"plugins/*"}', 'escalate_paths_extra is not']] as const) {
+      const c = parseConfig(text)
+      expect(c.warnings).toHaveLength(1)
+      expect(c.warnings[0]).toContain(w)
+      expect(c.escalatePaths).toEqual([...DEFAULT_ESCALATE_PATHS])
+    }
+  })
+
+  // Each row: a path, the default pattern it should match (null: none), and why the row is here.
+  const ESCALATION_TABLE: [string, string | null, string][] = [
+    ['.github/workflows/inspector.yml', '.github/workflows/*', "PR #255's CI trigger widening"],
+    ['.github/workflows/sub/deep.yml', '.github/workflows/*', 'a pattern with / crosses folders'],
+    ['demo/package.json', 'package.json', 'a name with no / matches in any folder'],
+    ['requirements-dev.txt', 'requirements*.txt', 'a wildcard in a name'],
+    ['Cargo.lock', 'Cargo.lock', 'a lockfile at the root'],
+    ['app/.env', '.env', 'a dotfile in a folder'],
+    ['app/.env.example', '.env.*', 'an accepted false positive (spec Open questions)'],
+    ['certs/server.key', '*.key', 'a key by its extension'],
+    ['src/auth/session.ts', 'auth', 'a folder name matches as a segment'],
+    ['config/Secrets.yml', '*secret*', 'case-insensitive'],
+    ['GITHUB/WORKFLOWS/x.yml', null, 'a / pattern is anchored: .github is not github'],
+    ['.GitHub/Workflows/ci.yml', '.github/workflows/*', 'case-insensitive with a /'],
+    ['src/mw.ts', null, 'ordinary code'],
+    ['docs/package.json.md', null, 'a name only containing a manifest name'],
+    ['src/author.ts', null, 'auth is a whole segment, not a prefix'],
+    ['.github/CODEOWNERS', null, 'under .github but not a workflow or action'],
+    ['src/sum/go.summary', null, 'go.sum is a whole name'],
+  ]
+  for (const [path, pattern, why] of ESCALATION_TABLE) {
+    test(`escalationHits with the defaults: ${path} -> ${pattern ?? 'no match'} (${why})`, () => {
+      const hits = escalationHits(['M', path, ''].join('\0'), DEFAULT_ESCALATE_PATHS)
+      expect(hits).toEqual(pattern === null ? [] : [{ path, pattern }])
+    })
+  }
+
+  test('escalationHits: every status counts, a rename by both names, each path once, in diff order', () => {
+    const z = ['A', '.github/workflows/new.yml', 'D', 'yarn.lock', 'R100', 'src/a.ts', 'src/auth/a.ts', 'M', 'src/mw.ts', 'C75', 'package.json', 'web/package.json', 'M', 'yarn.lock', 'T', 'id_rsa', ''].join('\0')
+    expect(escalationHits(z, DEFAULT_ESCALATE_PATHS)).toEqual([
+      { path: '.github/workflows/new.yml', pattern: '.github/workflows/*' },
+      { path: 'yarn.lock', pattern: 'yarn.lock' },
+      { path: 'src/auth/a.ts', pattern: 'auth' },
+      { path: 'package.json', pattern: 'package.json' },
+      { path: 'web/package.json', pattern: 'package.json' },
+      { path: 'id_rsa', pattern: 'id_rsa*' },
+    ])
+    // A rename's old name counts too.
+    expect(escalationHits(['R100', '.github/workflows/a.yml', 'ci/a.yml', ''].join('\0'), DEFAULT_ESCALATE_PATHS)).toEqual([{ path: '.github/workflows/a.yml', pattern: '.github/workflows/*' }])
+    // The first pattern in list order wins; ** is *; a space and unicode are read raw.
+    expect(escalationHits(['M', 'a/my secret.txt', ''].join('\0'), ['*.txt', '*secret*'])).toEqual([{ path: 'a/my secret.txt', pattern: '*.txt' }])
+    expect(escalationHits(['M', 'plugins/factory/hooks/register.tsx', ''].join('\0'), ['plugins/**'])).toEqual([{ path: 'plugins/factory/hooks/register.tsx', pattern: 'plugins/**' }])
+    expect(escalationHits(['M', 'ספרים/auth.ts', ''].join('\0'), ['auth.*'])).toEqual([{ path: 'ספרים/auth.ts', pattern: 'auth.*' }])
+    expect(escalationHits(['M', '.github/workflows/ci.yml', ''].join('\0'), [])).toEqual([])
+    expect(escalationHits('', DEFAULT_ESCALATE_PATHS)).toEqual([])
+  })
+
   test('ACCEPT at low risk: intake on opus first, the spec within its scope, opus builds, code alone reviews on haiku', ON as never, async ($: Engine, on: On) => {
     const w = engine(on)
     const started = await startRun($)
@@ -3146,6 +3218,125 @@ describe('the intake decides before the spec (intake on)', () => {
     expect(w.spawned).toHaveLength(1)
     await command($, 'retry')
     expect(last(w)).toMatchObject({ id: 'a2', subagentType: 'factory:intake' })
+  })
+})
+
+// Every agent started so far that hasn't answered answers PASS, until the approver is the one waiting:
+// a CI or auth path can add reviewers, so the approver's id isn't fixed.
+async function untilApprover($: Engine, w: { spawned: Spawned[] }, done: Set<string>) {
+  for (let i = 0; i < 10 && last(w).subagentType !== 'factory:approver'; i++) {
+    for (const s of [...w.spawned]) {
+      if (done.has(s.id)) continue
+      done.add(s.id)
+      await answer($, s.id, PASS)
+    }
+  }
+  expect(last(w).subagentType).toBe('factory:approver')
+  return last(w).id
+}
+
+const CI = ['M', '.github/workflows/ci.yml', ''].join('\0')
+const runOf = (w: { written: Record<string, string> }) => JSON.parse(w.written['/repo/.factory/rate-limiter.record/run.json']!) as { phase: string; note: string; blocked?: { on: string } }
+const pathRecord = (w: { written: Record<string, string> }) => Object.entries(w.written).find(([k]) => /rate-limiter\.record\/\d+-path-rules\.md$/.test(k))?.[1]
+
+describe('the path floor: a change to escalate_paths always reaches the person', () => {
+  async function toApprover($: Engine, w: { spawned: Spawned[] }) {
+    await toReviews($)
+    return untilApprover($, w, new Set(['a1', 'a2']))
+  }
+
+  test('an APPROVE over a workflow change escalates, naming the file, the pattern and the approver\'s reason', async ($, on) => {
+    const w = engine(on, { changedFiles: CI })
+    const id = await toApprover($, w)
+    await answer($, id, 'DECISION: APPROVE\nREASON: fine')
+    const r = runOf(w)
+    expect(r.phase).toBe('needs-human')
+    expect(r.blocked?.on).toBe('escalate')
+    expect(r.note).toContain('.github/workflows/ci.yml (matches .github/workflows/*)')
+    expect(r.note).toContain('(fine)')
+    expect(r.note).toMatch(/always need a person \(escalate_paths\)/)
+    expect(w.sent.some(s => /Push branch/.test(s))).toBe(false)
+    expect(w.asked.at(-1)).toMatch(/was escalated by the approver/)
+    expect(pathRecord(w)).toContain('.github/workflows/ci.yml  .github/workflows/*')
+    expect(w.ran).toContain('git diff --name-status -z abc123 HEAD')
+  })
+
+  test('autoPr does not go past the floor', { options: { autoPr: 'on' } }, async ($, on) => {
+    const w = engine(on, { changedFiles: CI })
+    const id = await toApprover($, w)
+    await answer($, id, 'DECISION: APPROVE\nREASON: fine')
+    expect(runOf(w).phase).toBe('needs-human')
+    expect(w.sent.some(s => /Push branch/.test(s))).toBe(false)
+  })
+
+  test('no matched path: the APPROVE reaches ready as before, with no path record', async ($, on) => {
+    const w = engine(on, { changedFiles: ['M', 'src/mw.ts', ''].join('\0') })
+    const id = await toApprover($, w)
+    await answer($, id, 'DECISION: APPROVE\nREASON: fine')
+    expect(runOf(w).phase).toBe('ready')
+    expect(pathRecord(w)).toBeUndefined()
+  })
+
+  test("the repository's own extra pattern (escalate_paths_extra) escalates", async ($, on) => {
+    const w = engine(on, { configJson: '{"escalate_paths_extra":["plugins/factory/*"]}', changedFiles: ['M', 'plugins/factory/hooks/register.tsx', ''].join('\0') })
+    const id = await toApprover($, w)
+    await answer($, id, 'DECISION: APPROVE\nREASON: fine')
+    expect(runOf(w).phase).toBe('needs-human')
+    expect(runOf(w).note).toContain('plugins/factory/hooks/register.tsx (matches plugins/factory/*)')
+  })
+
+  test('escalate_paths [] turns the floor off: a workflow change reaches ready', async ($, on) => {
+    const w = engine(on, { configJson: '{"escalate_paths":[]}', changedFiles: CI })
+    const id = await toApprover($, w)
+    const before = w.ran.filter(c => c.startsWith('git diff --name-status')).length
+    await answer($, id, 'DECISION: APPROVE\nREASON: fine')
+    expect(runOf(w).phase).toBe('ready')
+    // With the floor off, no git call is made for it.
+    expect(w.ran.filter(c => c.startsWith('git diff --name-status')).length).toBe(before)
+  })
+
+  test("git can't list the changed files at the approver step: the APPROVE escalates (fail closed)", async ($, on) => {
+    const outputs: Record<string, { exitCode: number; stdout: string; stderr: string }> = {}
+    const w = engine(on, { changedFiles: ['M', 'src/mw.ts', ''].join('\0'), outputs })
+    const id = await toApprover($, w)
+    outputs['git diff --name-status -z abc123 HEAD'] = { exitCode: 128, stdout: '', stderr: "fatal: bad revision 'abc123'" }
+    await answer($, id, 'DECISION: APPROVE\nREASON: fine')
+    const r = runOf(w)
+    expect(r.phase).toBe('needs-human')
+    expect(r.note).toContain("could not list the branch's changed files (fatal: bad revision 'abc123'), so its path rules weren't checked")
+    expect(pathRecord(w)).toMatch(/git diff --name-status failed/)
+  })
+
+  test("the approver's ESCALATE is unchanged: its own reason, no floor check", async ($, on) => {
+    const w = engine(on, { changedFiles: CI })
+    const id = await toApprover($, w)
+    const before = w.ran.filter(c => c.startsWith('git diff --name-status')).length
+    await answer($, id, 'DECISION: ESCALATE\nREASON: the spec asks for Redis')
+    const r = runOf(w)
+    expect(r.phase).toBe('needs-human')
+    expect(r.note).toBe('the spec asks for Redis')
+    expect(pathRecord(w)).toBeUndefined()
+    expect(w.ran.filter(c => c.startsWith('git diff --name-status')).length).toBe(before)
+  })
+
+  test('no check ran and a path matched: one escalation, both sentences', async ($, on) => {
+    const w = engine(on, { files: [], pkg: '{}', changedFiles: CI })
+    const id = await toApprover($, w)
+    await answer($, id, 'DECISION: APPROVE\nREASON: tests read fine')
+    const r = runOf(w)
+    expect(r.phase).toBe('needs-human')
+    expect(r.note).toContain('no check ran, so nothing was verified by running it')
+    expect(r.note).toContain('.github/workflows/ci.yml (matches .github/workflows/*)')
+  })
+
+  test('more than 10 matched files: the first 10 and how many more', async ($, on) => {
+    const many = Array.from({ length: 12 }, (_, i) => ['A', `.github/workflows/w${i}.yml`]).flat()
+    const w = engine(on, { changedFiles: [...many, ''].join('\0') })
+    const id = await toApprover($, w)
+    await answer($, id, 'DECISION: APPROVE\nREASON: fine')
+    const note = runOf(w).note
+    expect(note).toContain('w9.yml (matches .github/workflows/*), and 2 more')
+    expect(note).not.toContain('w10.yml')
   })
 })
 
@@ -3291,6 +3482,21 @@ describe('GitHub issues are the queue (intake on)', () => {
     await command($, 'approve')
     expect(w.sent.at(-1)).toMatch(/Closes #12/)
     expect(JSON.parse(w.written['/repo/.factory/queue.json']!)['12'].state).toBe('pr')
+  })
+
+  test('an issue run whose approver APPROVEs over a matched path is labelled needs-human, with a comment naming the path', ON as never, async ($: Engine, on: On) => {
+    const w = engine(on, { issues: { 12: issue(12) }, changedFiles: CI })
+    await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true } as never)
+    await command($, 'run 12')
+    await answer($, 'a1', INTAKE('ACCEPT'))
+    await answer($, 'a2', SPEC_ANSWER)
+    await command($, 'plan-approved')
+    await answer($, 'a3', 'built')
+    const id = await untilApprover($, w, new Set(['a1', 'a2', 'a3']))
+    await answer($, id, 'DECISION: APPROVE\nREASON: fine')
+    expect(w.ran).toContain('gh api -X POST repos/{owner}/{repo}/issues/12/labels -f labels[]=factory:needs-human')
+    expect(w.ran.some(c => c.startsWith("gh api -X POST repos/{owner}/{repo}/issues/12/comments -f body=<!-- factory -->\nThe factory's change for this needs a person's decision") && c.includes('.github/workflows/ci.yml (matches .github/workflows/*)'))).toBe(true)
+    expect(JSON.parse(w.written['/repo/.factory/queue.json']!)['12'].state).toBe('needs-human')
   })
 
   test('an issue without the factory label does not run', ON as never, async ($: Engine, on: On) => {

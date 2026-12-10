@@ -95,7 +95,7 @@ import {
 import { intakeNote, intakePrompt, linesByFile, parseIntake, reviewPlan, ROUTED_MODELS, touchesUi } from './intake'
 import { acceptComment, answeredSince, askComment, escalateComment, issueFeature, issueFile, LABEL, NEEDS_HUMAN_LABEL, NEEDS_INFO_LABEL, parseQueue, parseRestIssue, parseRestIssueList, queueLines, queueText, refusal, rejectComment } from './issues'
 import type { Issue, Queue, QueueState } from './issues'
-import { addUsage, costOf, DEFAULT_CONFIG, parseConfig, protectedHits, usd } from './config'
+import { addUsage, costOf, DEFAULT_CONFIG, escalationHits, parseConfig, protectedHits, usd } from './config'
 import type { FactoryConfig } from './config'
 import { applyRulings, changedOf, diffLines, disputable, forbiddenCommand, forbiddenInReview, forbiddenTool, routeReview } from './route'
 import { FACTORY_START_TOOL, factoryArgs, type GoalTask, parseFactoryArgs, parsePlanApprovedArgs, parsePlanOutcome, parsePlanResultArgs, toolText } from './texts'
@@ -1238,12 +1238,39 @@ async function onApprover($: EngineInterface, rid: string, answer: string, why: 
   const unverified = parsed.decision === 'APPROVE' && r0 !== null && !ranChecks(r0).length
   // The builder said its own test run failed (L2): an APPROVE over that is the person's call too.
   const failingTests = parsed.decision === 'APPROVE' && !unverified && !!r0?.builderTests?.failing
-  const decision = unverified || failingTests ? 'ESCALATE' : parsed.decision
+  // The path floor: an APPROVE over a branch that touches a file of escalate_paths (CI, dependencies,
+  // secrets) is the person's call, whatever the approver judged. A git failure fails closed.
+  let pathSentence = ''
+  let pathRecord = ''
+  if (parsed.decision === 'APPROVE' && r0 !== null) {
+    const patterns = (await configOf($, rootOf(r0))).escalatePaths
+    if (patterns.length) {
+      const names = await git($, ['diff', '--name-status', '-z', ...spanOf(r0)], r0.worktree)
+      if (names.exitCode !== 0) {
+        const err = tailOf(names.stderr, 1) || `exit code ${names.exitCode}`
+        pathSentence = `The factory could not list the branch's changed files (${err}), so its path rules weren't checked.`
+        pathRecord = `git diff --name-status failed: ${err}`
+      } else {
+        const hits = escalationHits(names.stdout, patterns)
+        if (hits.length) {
+          const shown = hits.slice(0, 10).map(h => `${h.path} (matches ${h.pattern})`).join(', ')
+          pathSentence = `The change touches paths that always need a person (escalate_paths): ${shown}${hits.length > 10 ? `, and ${hits.length - 10} more` : ''}.`
+          pathRecord = hits.map(h => `${h.path}  ${h.pattern}`).join('\n')
+        }
+      }
+    }
+  }
+  const pathFloor = !!pathSentence
+  const decision = unverified || failingTests || pathFloor ? 'ESCALATE' : parsed.decision
+  const approverSaid = parsed.reason ? ` (${parsed.reason})` : ''
   const reason = unverified
-    ? `The approver would approve${parsed.reason ? ` (${parsed.reason})` : ''}, but no check ran, so nothing was verified by running it. Approve the PR anyway if the reviews are enough, or set the checks option.`
+    ? `The approver would approve${approverSaid}, but no check ran, so nothing was verified by running it. Approve the PR anyway if the reviews are enough, or set the checks option.${pathFloor ? ` ${pathSentence}` : ''}`
     : failingTests
-      ? `The approver would approve${parsed.reason ? ` (${parsed.reason})` : ''}, but the builder reported failing tests: ${r0!.builderTests!.text}. Approve the PR anyway if they aren't the change's, or send it back with /factory rework.`
-      : parsed.reason
+      ? `The approver would approve${approverSaid}, but the builder reported failing tests: ${r0!.builderTests!.text}. Approve the PR anyway if they aren't the change's, or send it back with /factory rework.${pathFloor ? ` ${pathSentence}` : ''}`
+      : pathFloor
+        ? `The approver would approve${approverSaid}, but ${pathSentence[0]!.toLowerCase()}${pathSentence.slice(1)} Approve the PR anyway if these changes are meant, or send it back with /factory rework.`
+        : parsed.reason
+  if (pathFloor) await record($, rid, 'path rules', pathRecord)
   if (decision === 'ESCALATE') {
     await block($, rid, { on: 'escalate' }, reason, r => ({ ...r, steps: { ...r.steps, approver: { ...r.steps.approver, state: 'changes' } } }))
     await recordStats($, rid)
