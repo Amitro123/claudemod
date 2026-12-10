@@ -11,6 +11,7 @@ import { kaizenBlock, parseProcess, PROCESS_ASK, processLine } from '../hooks/ka
 import { approvePrompt, reviewPrompt } from '../hooks/flow'
 import { costLine, DEFAULT_CONFIG, globMatch, parseConfig, protectedHits } from '../hooks/config'
 import { issueFile, parsePages, parseRestIssue, parseRestIssueList, queueLines, refusal, trustedComments, type Issue } from '../hooks/issues'
+import { envFailure, parseCannotFix } from '../hooks/flow'
 import { parseBuilderTests as builderTestsOf, nextActionsOf, forbidsPush, parseBuilderTests, parseNotChecked, parseUnderstood, summaryOf } from '../hooks/flow'
 import { cleanFeature, couldNotStart, detectChecks, detectSetup, leftOut, neverCommit, slugOf, untrackedOf, modelsFor, parseDecision, parseSize, parseSkills, progressNote, titleOf, parseTasks, parseVerdict, planPrompt, specPrompt, splitChecks } from '../hooks/flow'
 import { factoryArgs, goalPrompt, startLine, factoryPlanApprovedArgs, factoryPlanResultArgs, PLAN_APPROVED_FOR_FACTORY, planApprovedForFactory, PLAN_KEPT_FOR_FACTORY, planChangesForFactory } from '../hooks/texts'
@@ -1515,7 +1516,168 @@ describe('pytest that found nothing, or no pytest at all, is not a failure (code
   }
 })
 
+describe("a check failing for a reason the builder can't fix is not sent to it (#191)", () => {
+  const COLLECT = { exitCode: 2, stdout: "==== ERRORS ====\n___ ERROR collecting tests/test_api.py ___\nModuleNotFoundError: No module named 'requests'\nInterrupted: 1 error during collection", stderr: '' }
+  const PYFILES = ['package.json', 'node_modules', 'conftest.py']
+  const checksRecord = (w: { written: Record<string, string> }) => Object.entries(w.written).filter(([k]) => k.includes('.record/') && k.endsWith('-checks.md')).map(([, v]) => v).join('\n')
+
+  test('a pytest collection error: dropped with its reason, no builder round, on to the reviewers', async ($, on) => {
+    const w = engine(on, { files: PYFILES, outputs: { 'python -m pytest -q': COLLECT } })
+    await toReviews($)
+    expect(w.ran).toContain('git diff --name-only -z abc123 HEAD')
+    expect(w.spawned.filter(a => a.subagentType === 'factory:builder')).toHaveLength(1)
+    expect(w.spawned.slice(2).map(s => s.subagentType)).toEqual(['factory:security-reviewer', 'factory:code-reviewer'])
+    expect(checksRecord(w)).toContain("Not sent to the builder, a failure it can't fix here: python -m pytest -q (`requests` is not installed here)")
+    const status = String((await $.tool.call({ tool: 'mcp__factory__status' } as never)).result)
+    expect(status).toMatch(/Checks note: .*Not sent to the builder, a failure it can't fix here: python -m pytest -q/)
+    expect(status).toContain('failed for a reason outside the change (not sent to the builder): python -m pytest -q')
+    // The reviewers and the approver read it on the check itself.
+    expect(last(w).prompt).toContain('python -m pytest -q FAILED for a reason outside the change')
+    await answer($, 'a3', PASS)
+    await answer($, 'a4', PASS)
+    const approver = w.spawned.find(s => s.subagentType === 'factory:approver')!
+    expect(approver.prompt).toMatch(/python -m pytest -q FAILED for a reason outside the change/)
+    expect(approver.prompt).toMatch(/Check notes: .*Not sent to the builder/)
+  })
+
+  test('with baseFailures stop, a failure outside the change stops the run for the person', { options: { baseFailures: 'stop' } }, async ($, on) => {
+    const w = engine(on, { files: PYFILES, outputs: { 'python -m pytest -q': COLLECT } })
+    await toReviews($)
+    expect(w.spawned.filter(a => a.subagentType === 'factory:builder')).toHaveLength(1)
+    expect(w.spawned.some(s => s.subagentType.endsWith('reviewer'))).toBe(false)
+    expect(await bandText($)).toMatch(/Not sent to the builder, a failure it can't fix here: python -m pytest -q/)
+  })
+
+  test('the guard: a collection error in a file the branch changed goes to the builder as today', async ($, on) => {
+    // The base worktree can't be made, so the base answers nothing and the builder goes, as for any new failure.
+    const w = engine(on, { files: PYFILES, worktree: ['', 'fatal: could not check out the base'], outputs: { 'python -m pytest -q': COLLECT, 'git diff --name-only -z abc123 HEAD': { exitCode: 0, stdout: 'src/mw.ts\0tests/test_api.py\0', stderr: '' } } })
+    await toReviews($)
+    expect(last(w)).toMatchObject({ subagentType: 'factory:builder' })
+    expect(last(w).prompt).toContain('ERROR collecting')
+    expect(checksRecord(w)).not.toContain('Not sent to the builder')
+  })
+
+  test("a branch diff git can't list classifies nothing: the builder goes", async ($, on) => {
+    const w = engine(on, { files: PYFILES, worktree: ['', 'fatal: could not check out the base'], outputs: { 'python -m pytest -q': COLLECT, 'git diff --name-only -z abc123 HEAD': { exitCode: 128, stdout: '', stderr: 'fatal: bad revision' } } })
+    await toReviews($)
+    expect(last(w)).toMatchObject({ subagentType: 'factory:builder' })
+    expect(last(w).prompt).toContain('ERROR collecting')
+  })
+
+  test("the builder's claim stops the run for the person, and a Retry doesn't send it back", async ($, on) => {
+    const w = engine(on, { fails: 5 })
+    await toReviews($)
+    expect(last(w)).toMatchObject({ id: 'a3', subagentType: 'factory:builder' })
+    expect(last(w).prompt).toContain('CANNOT FIX: <the check\'s command, exactly> -- <why>')
+    await answer($, 'a3', "Tried.\nCANNOT FIX: npm test -- needs a Postgres server this machine doesn't have\nTESTS: npm test -> 0 passed, 1 failed")
+    expect(w.spawned).toHaveLength(3)
+    expect(w.spawned.some(s => s.subagentType.endsWith('reviewer'))).toBe(false)
+    const band = await bandText($)
+    expect(band).toMatch(/builder says it can't fix npm test: needs a Postgres server/)
+    expect(band).not.toMatch(/still fail after/)
+    expect(String((await $.tool.call({ tool: 'mcp__factory__status' } as never)).result)).toMatch(/Checks note: .*npm test \(the builder says it can't fix it: needs a Postgres server/)
+    const tests = w.ran.filter(c => c === 'npm test').length
+    const sends = w.sends.length
+    expect(await command($, 'retry')).toMatch(/Retrying: the checks/)
+    expect(w.ran.filter(c => c === 'npm test').length).toBe(tests + 1)
+    expect(w.spawned).toHaveLength(3)
+    expect(w.sends.length).toBe(sends)
+    expect(await bandText($)).toMatch(/builder says it can't fix npm test: needs a Postgres server/)
+  })
+
+  test('a claim for a check the builder was not sent is ignored', async ($, on) => {
+    const w = engine(on, { fails: 5 })
+    await startRun($)
+    await answer($, 'a1', SPEC_ANSWER)
+    await command($, 'plan-approved')
+    await answer($, 'a2', 'built\nCANNOT FIX: npm test -- no database here')
+    expect(last(w)).toMatchObject({ id: 'a3', subagentType: 'factory:builder' })
+    expect(last(w).prompt).toContain('expected 429')
+  })
+
+  test('a claimed check that now passes goes on to the reviewers: a claim only holds a failing check', async ($, on) => {
+    const w = engine(on, { fails: 1 })
+    await toReviews($)
+    expect(last(w)).toMatchObject({ id: 'a3', subagentType: 'factory:builder' })
+    // The claim is for the failure it was sent; this round npm test passes, so nothing blocks.
+    await answer($, 'a3', 'CANNOT FIX: npm test -- needs a Postgres server')
+    expect(w.spawned.slice(3).map(s => s.subagentType)).toEqual(['factory:security-reviewer', 'factory:code-reviewer'])
+  })
+})
+
 describe('the parsers', () => {
+  test('envFailure: which failing check output is the machine\'s, not the change\'s', () => {
+    const py = ['python', '-m', 'pytest', '-q']
+    const ctx = { own: ['mypkg', 'src', 'package.json'], changed: ['src/mw.ts'] }
+    const rows: [string, { argv: string[]; exitCode: number; said: string }, { own: string[]; changed: string[]; worktree?: string }, string | null][] = [
+      // Rule 1: a package from outside the project.
+      ['outside module', { argv: py, exitCode: 1, said: "ModuleNotFoundError: No module named 'requests'" }, ctx, '`requests` is not installed here'],
+      // The project's own package missing is its code (a rename, a bad path).
+      ['own module', { argv: py, exitCode: 1, said: "ModuleNotFoundError: No module named 'mypkg'" }, ctx, null],
+      // A submodule of its own package: the first dotted segment decides.
+      ['own submodule', { argv: py, exitCode: 1, said: "No module named 'mypkg.sub'" }, ctx, null],
+      // A module whose folder the branch touches is the branch's.
+      ['module dir changed', { argv: py, exitCode: 1, said: "No module named 'limiter'" }, { own: [], changed: ['limiter/core.py'] }, null],
+      // A changed path printed in the output: the guard holds for rule 1 too.
+      ['rule 1, changed path in output', { argv: py, exitCode: 1, said: "src/mw.ts: No module named 'requests'" }, ctx, null],
+      // Rule 2: pytest that couldn't collect (exit 2).
+      ['collection error', { argv: py, exitCode: 2, said: '___ ERROR collecting tests/test_x.py ___\nE   fixture setup broke\nInterrupted: 1 error during collection' }, ctx, 'pytest could not collect the tests'],
+      // The same text with exit 1 is tests that failed: ordinary.
+      ['exit 1, same text', { argv: py, exitCode: 1, said: '___ ERROR collecting tests/test_x.py ___\nInterrupted: 1 error during collection' }, ctx, null],
+      // A SyntaxError inside a collection error is code the builder can fix.
+      ['collection, SyntaxError', { argv: py, exitCode: 2, said: '___ ERROR collecting tests/test_x.py ___\nE   SyntaxError: invalid syntax\nInterrupted: 1 error during collection' }, ctx, null],
+      // A collection error in a file the branch changed, with the worktree's path in front.
+      ['collection, changed file under the worktree', { argv: py, exitCode: 2, said: '___ ERROR collecting /w/tests/test_x.py ___\nInterrupted: 1 error during collection' }, { own: [], changed: ['tests/test_x.py'], worktree: '/w' }, null],
+      // Not pytest at all: exit 2 with the words is not rule 2.
+      ['not pytest', { argv: ['npm', 'test'], exitCode: 2, said: 'ERROR collecting things' }, ctx, null],
+      // Rule 3: a tool missing, in sh's, bash's and Windows' words.
+      ['sh not found', { argv: ['npm', 'test'], exitCode: 127, said: 'sh: 1: jest: not found' }, ctx, '`jest` is not installed here'],
+      ['bash command not found', { argv: ['npm', 'test'], exitCode: 127, said: 'bash: line 1: jest: command not found' }, ctx, '`jest` is not installed here'],
+      ['windows', { argv: ['npm', 'test'], exitCode: 1, said: "'jest' is not recognized as an internal or external command,\noperable program or batch file." }, ctx, '`jest` is not installed here'],
+      // A path that isn't found is the repository's own script.
+      ['a path', { argv: ['npm', 'test'], exitCode: 127, said: 'sh: 1: ./x.sh: not found' }, ctx, null],
+      ['a bare path line', { argv: ['npm', 'test'], exitCode: 127, said: './x.sh: not found' }, ctx, null],
+      // A script the branch added, by its stem.
+      ['script the branch added', { argv: ['npm', 'test'], exitCode: 127, said: 'sh: 1: lint: not found' }, { own: [], changed: ['bin/lint.sh'] }, null],
+      ['rule 3, changed path in output', { argv: ['npm', 'test'], exitCode: 127, said: 'src/mw.ts\nsh: 1: jest: not found' }, ctx, null],
+      // Rule 4: a plugin with no hooks module.
+      ['no hooks module', { argv: ['claude', 'plugin', 'test', 'plugins/x'], exitCode: 1, said: 'error: no hooks module to load' }, ctx, "claude plugin test needs a hooks module this plugin doesn't have"],
+      ['rule 4, changed path in output', { argv: ['claude', 'plugin', 'test', 'plugins/x'], exitCode: 1, said: 'src/mw.ts: no hooks module to load' }, ctx, null],
+      // An ordinary assertion failure.
+      ['assertion', { argv: ['npm', 'test'], exitCode: 1, said: 'FAIL src/mw.test.ts\n  expected 429' }, { own: [], changed: [] }, null],
+      // pytest itself missing is the isMissing path's, not rule 1's.
+      ['no pytest', { argv: py, exitCode: 1, said: '/usr/bin/python3: No module named pytest' }, ctx, null],
+    ]
+    for (const [name, c, x, want] of rows) expect([name, envFailure(c, x)]).toEqual([name, want])
+  })
+
+  test("parseCannotFix: the builder's claims, only for the checks it was sent", () => {
+    const sent = [{ cmd: 'npm test', ok: false, tail: 'FAIL /w/a.test.ts 12ms' }, { cmd: 'python -m pytest -q', ok: false, tail: 'E boom' }]
+    const shape = 'FAIL <dir>/a.test.ts <dur>'
+    // A matching line, with the shape of the failure it was sent.
+    expect(parseCannotFix('CANNOT FIX: npm test -- no Postgres here', sent, '/w')).toEqual([{ cmd: 'npm test', why: 'no Postgres here', shape }])
+    // A backticked command, a bullet and bold around the marker.
+    expect(parseCannotFix('- **CANNOT FIX:** `npm test` -- no Postgres', sent, '/w')).toEqual([{ cmd: 'npm test', why: 'no Postgres', shape }])
+    // The other separators.
+    expect(parseCannotFix('CANNOT FIX: npm test — no Postgres', sent).map(x => x.why)).toEqual(['no Postgres'])
+    expect(parseCannotFix('CANNOT FIX: python -m pytest -q: no requests', sent).map(x => [x.cmd, x.why])).toEqual([['python -m pytest -q', 'no requests']])
+    // A command not among those sent, or a prefix of one: dropped.
+    expect(parseCannotFix('CANNOT FIX: npm run lint -- no eslint', sent)).toEqual([])
+    expect(parseCannotFix('CANNOT FIX: npm -- no eslint', sent)).toEqual([])
+    // No why: dropped.
+    expect(parseCannotFix('CANNOT FIX: npm test --', sent)).toEqual([])
+    expect(parseCannotFix('CANNOT FIX: npm test', sent)).toEqual([])
+    // Control characters out, one line, 200 characters at most.
+    const long = parseCannotFix(`CANNOT FIX: npm test -- a\tb\u0007c\r ${'x'.repeat(400)}`, sent)[0]!.why
+    expect(long).toHaveLength(200)
+    expect(long.startsWith('a b c x')).toBe(true)
+    expect(/[\u0000-\u001f]/.test(long)).toBe(false)
+    // Two lines for one command: the last wins.
+    expect(parseCannotFix('CANNOT FIX: npm test -- first\nCANNOT FIX: npm test -- second', sent).map(x => x.why)).toEqual(['second'])
+    // Nothing sent: nothing claimed.
+    expect(parseCannotFix('CANNOT FIX: npm test -- no Postgres', [])).toEqual([])
+  })
+
   test('tasks, with priorities and what they need', () => {
     expect(parseTasks(SPEC_ANSWER)).toEqual([
       { title: 'Token bucket core', priority: 'high', dependsOn: [] },
@@ -2129,7 +2291,15 @@ describe("a check whose program isn't installed is skipped, not failed", () => {
   test('exit 127 from a check that started (a script whose inner command is missing) is a failure', { options: { checks: 'sh-missing; npm test' } } as never, async ($: Engine, on: On) => {
     const w = engine(on)
     await toReviews($)
-    // The builder gets a round for it, as for any red check, and no reviewer starts yet.
+    // A failure, not a program that isn't installed: but its shell says the tool it calls isn't on this
+    // machine (#191), so the builder isn't sent a round it can't win; the reviewers are told.
+    expect(w.spawned.filter(s => s.subagentType === 'factory:builder')).toHaveLength(1)
+    expect(last(w).prompt).toContain('sh-missing FAILED for a reason outside the change (`vitest` is not installed here), not sent to the builder')
+  })
+
+  test('exit 127 for a script the branch changed is still the builder\'s', { options: { checks: 'sh-missing; npm test' } } as never, async ($: Engine, on: On) => {
+    const w = engine(on, { outputs: { 'git diff --name-only -z abc123 HEAD': { exitCode: 0, stdout: 'bin/vitest\0', stderr: '' } } })
+    await toReviews($)
     expect(last(w)).toMatchObject({ subagentType: 'factory:builder' })
     expect(last(w).prompt).toContain('$ sh-missing')
   })
