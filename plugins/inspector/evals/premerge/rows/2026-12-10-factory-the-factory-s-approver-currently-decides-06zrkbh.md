@@ -1,0 +1,1 @@
+| 2026-12-10 | Deterministic path floor under the factory's approver (CI, manifests, lockfiles, secrets) | 0 yes (4 of 4 answered; typesafe/jev-1.13, $0.0007; run on 0a8ad90) | — (nothing flagged; the diff is config/matcher/engine logic with no awaits or guards for the check to reason about) |
