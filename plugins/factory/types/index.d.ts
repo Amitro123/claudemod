@@ -28,7 +28,8 @@ export type SpecTask = { title: string; priority: 'high' | 'medium' | 'low'; dep
 // isTimedOut: it ran past the checks' time limit: the person decides, not the builder.
 // isSkipped: the person (or the main Claude for them) let the run go on without waiting for it.
 // why: what a check that didn't run said instead (pytest that collected no tests, say).
-export type Check = { cmd: string; ok: boolean; tail: string; isMissing?: boolean; isTimedOut?: boolean; isSkipped?: boolean; why?: string; failsOnBase?: boolean }
+// envWhy: it failed for a reason outside the change (the machine, detection, or the builder's own claim): not sent to the builder.
+export type Check = { cmd: string; ok: boolean; tail: string; isMissing?: boolean; isTimedOut?: boolean; isSkipped?: boolean; why?: string; failsOnBase?: boolean; envWhy?: string }
 // agentId: the reviewer's agent this round (null until started), so a late answer from an earlier one is ignored.
 // understood: what the reviewer says the change must do, in its own words (a misread spec shows there);
 // notChecked: what it says it did not verify. Both from its answer, absent when it gave none.
@@ -125,11 +126,14 @@ export type Run = {
   ledger?: LedgerEntry[]
   // How the run went, for its record and the status: builder starts, the run agents' tool calls the
   // mod saw (by role), the calls its guard refused, and answers that missed a marker their prompt asks for.
-  stats?: { builderStarts: number; toolCalls: Record<string, number>; guardRefused: number; formatMisses: string[]; overBudget?: string[]; baseFailed?: string[] }
+  stats?: { builderStarts: number; toolCalls: Record<string, number>; guardRefused: number; formatMisses: string[]; overBudget?: string[]; baseFailed?: string[]; envFailed?: string[] }
   steps: Record<'spec' | 'builder' | 'checks' | 'approver', { state: StepState; tokens: number }>
   checks: Check[]
   // A failing check run once on the base commit: `<base> <cmd>` -> it failed there too. Kept so a Retry doesn't run it again.
   baseChecks?: Record<string, boolean>
+  // The checks the builder said it can't fix (its CANNOT FIX: lines, for checks it was sent), with the failure's
+  // shape then: one still failing that way is not sent to it again; the run stops for the person.
+  cannotFix?: { cmd: string; why: string; shape: string }[]
   // Why no check ran, or what detection warned about: what the reviewers and the approver are told.
   checksNote?: string
   reviews: Review[]
