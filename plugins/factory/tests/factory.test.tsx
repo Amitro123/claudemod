@@ -49,7 +49,7 @@ type Spawned = { id: string; subagentType: string; prompt: string; description: 
 // The engine beneath: git and the checks, the agents the factory starts, its prompts, the commands there are.
 // `fails`: how many non-git commands fail first (setup and checks alike). `worktree`: the stderr of
 // each failing `git worktree add`, in turn. `dirty`: the builder left uncommitted work.
-function engine(on: On, { hold = '', goalRun = true, fails = 0, files = ['package.json', 'node_modules'], pkg = '{"scripts":{"test":"vitest"}}', denyType = false, worktree = [] as string[], dirty = false, commitFails = false, answers = [] as string[], delivers = false, skills = '', keepsGoal = false, planResult = PLAN_APPROVED_FOR_FACTORY, checksOk = 'Run them' as string | null, missing = [] as string[], noRepo = false, stagedNew = [] as string[], committedNew = [] as string[], historyFails = false, historyOut = null as string | null, holdAsk = false, baseGone = false, branch = '', changedFiles = '', outputs = {} as Record<string, { exitCode: number; stdout: string; stderr: string }>, setupMakes = [] as string[], mergeBase = '', reviewChange = false, newFiles = [] as string[], holdSkeptic = false, holdGoalCheck = false, remoteBase = false, mergeFails = false, configJson = '', issues = null as null | Record<number, object>, editsDuringReview = false, baseFails = [] as string[], baseOutput = 'FAIL src/mw.test.ts\n  expected 429' } = {}) {
+function engine(on: On, { hold = '', goalRun = true, fails = 0, files = ['package.json', 'node_modules'], pkg = '{"scripts":{"test":"vitest"}}', denyType = false, worktree = [] as string[], dirty = false, commitFails = false, answers = [] as string[], delivers = false, skills = '', keepsGoal = false, planResult = PLAN_APPROVED_FOR_FACTORY, checksOk = 'Run them' as string | null, missing = [] as string[], noRepo = false, stagedNew = [] as string[], committedNew = [] as string[], historyFails = false, historyOut = null as string | null, holdAsk = false, baseGone = false, branch = '', changedFiles = '', outputs = {} as Record<string, { exitCode: number; stdout: string; stderr: string }>, setupMakes = [] as string[], mergeBase = '', reviewChange = false, newFiles = [] as string[], holdSkeptic = false, holdGoalCheck = false, remoteBase = false, mergeFails = false, configJson = '', issues = null as null | Record<number, object>, editsDuringReview = false, baseFails = [] as string[], baseOutput = 'FAIL src/mw.test.ts\n  expected 429', basePasses = [] as string[] } = {}) {
   let reviewDiffs = 0
   // Files the install writes in the worktree (`setupMakes`, a lockfile npm install made): untracked from then on.
   const made: string[] = []
@@ -187,6 +187,8 @@ function engine(on: On, { hold = '', goalRun = true, fails = 0, files = ['packag
       return ok(open.map(i => JSON.stringify([restIssue(i)])).join('') || '[]')
     }
     if (issues && cmd.startsWith('gh ')) return ok()
+    // `basePasses`: commands given an output that pass in the base commit's worktree all the same.
+    if (basePasses.includes(cmd) && String((e as { init?: { cwd?: string } }).init?.cwd ?? '').includes('/.factory/.base-')) return ok('ok')
     // `outputs`: what a command answers, as given.
     if (outputs[cmd]) return { value: outputs[cmd] } as never
     // `baseFails`: the commands that fail in the base commit's worktree too; everything else passes there.
@@ -1735,6 +1737,54 @@ describe("a check failing for a reason the builder can't fix is not sent to it (
     expect(await bandText($)).toMatch(/builder says it can't fix npm test: needs a Postgres server/)
   })
 
+  // Inspector lead of 2026-12-11 (docs/open-items.md item 21): a claim was replaced by the next round's claims, so a
+  // builder round that fixed another check and restated nothing lost it, and the claimed check went back to the builder.
+  test('a claim holds across builder rounds: after a rework, a builder that does not restate it keeps the claimed check off the builder', async ($, on) => {
+    const w = engine(on, { fails: 9 })
+    await toReviews($)
+    await answer($, 'a3', "CANNOT FIX: npm test -- needs a Postgres server this machine doesn't have")
+    expect(await bandText($)).toMatch(/builder says it can't fix npm test/)
+    await command($, 'rework also handle the Retry-After header')
+    expect(last(w).subagentType).toBe('factory:builder')
+    const builders = w.spawned.filter(s => s.subagentType === 'factory:builder').length
+    await answer($, last(w).id, 'handled the header')
+    // npm test still fails the same way: the earlier claim holds, so no builder is sent after it.
+    expect(w.spawned.filter(s => s.subagentType === 'factory:builder').length).toBe(builders)
+    expect(await bandText($)).toMatch(/builder says it can't fix npm test: needs a Postgres server/)
+  })
+
+  // Factory review of #272: the claims are kept by command, and a kept claim still holds only for the failure it was
+  // made on.
+  test('a kept claim whose check later fails another way no longer holds: the run is stopped as failing checks, not as a claim', async ($, on) => {
+    const outputs: Record<string, { exitCode: number; stdout: string; stderr: string }> = {}
+    const w = engine(on, { fails: 9, outputs, basePasses: ['npm test'] })
+    await toReviews($)
+    await answer($, 'a3', "CANNOT FIX: npm test -- needs a Postgres server this machine doesn't have")
+    await command($, 'rework also handle the Retry-After header')
+    outputs['npm test'] = { exitCode: 1, stdout: 'FAIL src/limit.test.ts\n  TypeError: limit is not a function', stderr: '' }
+    await answer($, last(w).id, 'handled the header')
+    // The builder passes are used up (MAX_CHECK_ROUNDS), so the person gets the new failure, not the old claim.
+    const band = await bandText($)
+    expect(band).toMatch(/still fail after/)
+    expect(band).not.toMatch(/builder says it can't fix/)
+  })
+
+  test('a claim in a later round adds to the earlier one: both checks stay off the builder', async ($, on) => {
+    const w = engine(on, { fails: 30, pkg: '{"scripts":{"test":"x","lint":"y"}}' })
+    await toReviews($)
+    // Both checks fail; the builder claims one, and its passes are used up on the other.
+    await answer($, last(w).id, 'CANNOT FIX: npm test -- needs a Postgres server')
+    expect(await bandText($)).toMatch(/still fail after 2 builder passes: npm run lint/)
+    await command($, 'rework also handle the Retry-After header')
+    expect(last(w).subagentType).toBe('factory:builder')
+    const builders = w.spawned.filter(s => s.subagentType === 'factory:builder').length
+    await answer($, last(w).id, 'CANNOT FIX: npm run lint -- needs a licence server')
+    expect(w.spawned.filter(s => s.subagentType === 'factory:builder').length).toBe(builders)
+    const status = String((await $.tool.call({ tool: 'mcp__factory__status' } as never)).result)
+    expect(status).toMatch(/npm test \(the builder says it can't fix it: needs a Postgres server/)
+    expect(status).toMatch(/npm run lint \(the builder says it can't fix it: needs a licence server/)
+  })
+
   test('a claim for a check the builder was not sent is ignored', async ($, on) => {
     const w = engine(on, { fails: 5 })
     await startRun($)
@@ -1787,6 +1837,14 @@ describe('the parsers', () => {
       // A path that isn't found is the repository's own script.
       ['a path', { argv: ['npm', 'test'], exitCode: 127, said: 'sh: 1: ./x.sh: not found' }, ctx, null],
       ['a bare path line', { argv: ['npm', 'test'], exitCode: 127, said: './x.sh: not found' }, ctx, null],
+      // Inspector lead of 2026-12-11: the name goes into a code span in the prompts; one that would close the span or
+      // notify someone is not classified, and the failure stays the builder's.
+      ['a backtick in the name', { argv: ['npm', 'test'], exitCode: 127, said: 'sh: 1: x`y: not found' }, ctx, null],
+      ['an @name', { argv: ['npm', 'test'], exitCode: 127, said: 'sh: 1: @octocat: not found' }, ctx, null],
+      // Factory review of #272: a character that shows other than it is (bidi override, isolate, zero-width, C1).
+      ...['\u202e', '\u2066', '\u200b', '\u0085', '\ufeff'].map(ch => [`a hidden U+${ch.codePointAt(0)!.toString(16).padStart(4, '0')} in the name`, { argv: ['npm', 'test'], exitCode: 127, said: `sh: 1: ev${ch}lif: not found` }, ctx, null] as [string, { argv: string[]; exitCode: number; said: string }, typeof ctx, null]),
+      // The control: a plain name with a non-ASCII letter is still a missing program.
+      ['a name with a non-ASCII letter', { argv: ['npm', 'test'], exitCode: 127, said: 'sh: 1: café: not found' }, ctx, '`café` is not installed here'],
       // A script the branch added, by its stem.
       ['script the branch added', { argv: ['npm', 'test'], exitCode: 127, said: 'sh: 1: lint: not found' }, { own: [], changed: ['bin/lint.sh'] }, null],
       ['rule 3, changed path in output', { argv: ['npm', 'test'], exitCode: 127, said: 'src/mw.ts\nsh: 1: jest: not found' }, ctx, null],
@@ -4328,6 +4386,28 @@ describe('stalledRound: rounds that do not converge', () => {
     ['in backticks, with a trailing comma', ['`src/mw.ts:12`'], ['src/mw.ts:30,'], {}, ['src/mw.ts']],
     ['absolute under the worktree against relative', ['/repo/.factory/x/src/mw.ts:12'], ['./src/mw.ts:30'], {}, ['src/mw.ts']],
     ['a Windows path', ['C:\\w\\src\\mw.ts:12'], ['C:\\w\\src\\mw.ts:30'], {}, ['C:/w/src/mw.ts']],
+    // Inspector lead of 2026-12-11: other ways a reviewer writes a location, each still the same file.
+    ['two lines', ['src/mw.ts:12'], ['src/mw.ts:30,40'], {}, ['src/mw.ts']],
+    ['an L line', ['src/mw.ts:12'], ['src/mw.ts:L30'], {}, ['src/mw.ts']],
+    ['a GitHub anchor', ['src/mw.ts:12'], ['src/mw.ts#L30'], {}, ['src/mw.ts']],
+    ['a parenthesised line', ['src/mw.ts:12'], ['src/mw.ts(30)'], {}, ['src/mw.ts']],
+    ['bold', ['src/mw.ts:12'], ['**src/mw.ts:30**'], {}, ['src/mw.ts']],
+    ['a link-like bracket', ['src/mw.ts:12'], ['[src/mw.ts:30]'], {}, ['src/mw.ts']],
+    ['backticks around the path only', ['src/mw.ts:12'], ['`src/mw.ts`:30'], {}, ['src/mw.ts']],
+    ['the control: a different file with the same prefix', ['src/mw.ts:12'], ['src/mw.tsx:30'], {}, null],
+    // Factory review of #272: a path with a space, parentheses, brackets or a URL stays whole, so two files never
+    // become one (a stall that did not happen), and a sentence's period or a one-letter name is still the same file.
+    ['route groups: two files under parenthesised folders', ['app/(auth)/page.tsx:12'], ['app/(shop)/page.tsx:3'], {}, null],
+    ['the same route-group file', ['app/(auth)/page.tsx:12'], ['app/(auth)/page.tsx:40'], {}, ['app/(auth)/page.tsx']],
+    ['a folder with a space: two files', ['my dir/a.ts:10'], ['my dir/b.ts:10'], {}, null],
+    ['a folder with a space: the same file', ['my dir/a.ts:10'], ['`my dir/a.ts`:30'], {}, ['my dir/a.ts']],
+    ['two GitHub links to two files', ['https://github.com/o/r/blob/x/a.ts#L10'], ['https://github.com/o/r/blob/x/b.ts#L10'], {}, null],
+    ['a GitHub link and the plain path', ['https://github.com/o/r/blob/x/src/mw.ts#L10-L12'], ['src/mw.ts:30'], {}, ['src/mw.ts']],
+    ['a bracketed file and the file in its folder', ['pages/[id].tsx:3'], ['pages/[id]/edit.tsx:4'], {}, null],
+    ['the same bracketed file, in brackets', ['pages/[id].tsx:3'], ['[pages/[id].tsx:9]'], {}, ['pages/[id].tsx']],
+    ['a sentence-ending period', ['src/mw.ts:12'], ['src/mw.ts.'], {}, ['src/mw.ts']],
+    ['a one-letter file name with lines', ['a:10'], ['a:30'], {}, ['a']],
+    ['in parentheses', ['src/mw.ts:12'], ['(src/mw.ts:30)'], {}, ['src/mw.ts']],
     ['no file ("-") never matches', ['-'], ['-'], {}, null],
     ['round 1: nothing to compare', ['src/mw.ts:12'], ['src/mw.ts:30'], { round: 1 }, null],
     ['a resumed run without sentMajors', ['src/mw.ts:12'], ['src/mw.ts:30'], { sentMajors: undefined }, null],

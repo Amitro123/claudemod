@@ -1836,7 +1836,11 @@ async function onAgentDone($: EngineInterface, rid: string, agentId: string, ans
       await patch($, rid, cur => {
         // cur.checks are the checks the builder was sent this round (none on a first build).
         const claims = parseCannotFix(answer, cur.checks.filter(c => !c.ok && !c.isMissing && !c.envWhy && !c.failsOnBase), cur.worktree)
-        const next = { ...cur, summary: summaryOf(answer), builderTests: tests, cannotFix: claims.length ? claims : undefined }
+        // A claim holds until its check fails differently (the shape compared at runChecks): this round's claims are
+        // added to the earlier ones, not put in their place, since a builder doesn't restate a claim it made before
+        // (inspector lead of 2026-12-11, docs/open-items.md item 21).
+        const kept = [...claims, ...(cur.cannotFix ?? []).filter(x => !claims.some(c => c.cmd === x.cmd))]
+        const next = { ...cur, summary: summaryOf(answer), builderTests: tests, cannotFix: kept.length ? kept : undefined }
         return tests ? next : bump(next, s => ({ ...s, formatMisses: [...s.formatMisses, `builder (round ${cur.round + 1}): no TESTS line`].slice(-12) }))
       })
     }
