@@ -1168,7 +1168,7 @@ async function startReviews($: EngineInterface, rid: string) {
       models: plan ? { ...cur.models, code: plan.codeModel, ...(securityModel ? { security: securityModel } : {}) } : route?.deep ? { ...cur.models, code: 'opus' } : cur.models,
       ...(uiExtras.length ? { extras } : {}),
       checkRound: 0,
-      reviews: reviews.map(x => ({ ...x, state: skip(x.role) ? 'skip' : 'run', findings: [], round, agentId: null, understood: undefined, notChecked: undefined })),
+      reviews: reviews.map(x => ({ ...x, state: skip(x.role) ? 'skip' : 'run', findings: [], round, agentId: null, understood: undefined, notChecked: undefined, fixedEarlier: undefined })),
     }
   })
   if (r?.phase === 'review') await spawnReviewers($, rid, r)

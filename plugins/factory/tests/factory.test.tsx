@@ -4702,6 +4702,21 @@ describe('entries a later run fixed leave the file', () => {
     await fixedBy($, '/repo/.factory/old/src/mw.ts:30')
     expect(w.written[FILE]).not.toContain('a DELETE is not caught')
   })
+  // A reviewer's NOT CHECKED of #275: a claim belongs to its round. Round 2's reviewers didn't restate it (the
+  // builder's later work may have undone the fix), so it deletes nothing.
+  test('a FIXED EARLIER of round 1 that round 2 does not restate deletes nothing', { options: { autoPr: 'on', skeptic: 'off' } } as never, async ($: Engine, on: On) => {
+    const w = engine(on, { outputs: { 'git diff --name-only -z abc123 HEAD': { exitCode: 0, stdout: 'src/mw.ts\0', stderr: '' } } })
+    w.written[FILE] = ABS
+    await toReviews($)
+    await answer($, 'a3', clean)
+    await answer($, 'a4', `${CHANGES}\nFIXED EARLIER: /repo/.factory/old/src/mw.ts:30`)
+    await answer($, 'a5', 'fixed')
+    await answer($, 'a6', clean)
+    await answer($, 'a7', clean)
+    await answer($, 'a8', 'DECISION: APPROVE\nREASON: spec met')
+    await settled()
+    expect(w.written[FILE]).toBe(ABS)
+  })
   test('when the changed files can\'t be read, nothing is deleted', { options: { autoPr: 'on' } }, async ($, on) => {
     const w = engine(on, { outputs: { 'git diff --name-only -z abc123 HEAD': { exitCode: 128, stdout: '', stderr: 'fatal: bad revision' } } })
     w.written[FILE] = ABS
