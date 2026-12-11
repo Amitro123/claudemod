@@ -284,6 +284,8 @@ export async function detectProjectChecks(io: ChecksIO, root: string, opts: Dete
 
     const detected: string[][] = []
     let rootHasFactory = false
+    // Folders the scan listed: true when the folder has a pytest config of its own (or may have: an unread one).
+    const pyConfig = new Map<string, boolean>()
     {
       // Which directories: the root, one level down, the touched ones; python tests are found deeper.
       const touchedDirs = new Set<string>()
@@ -343,12 +345,14 @@ export async function detectProjectChecks(io: ChecksIO, root: string, opts: Dete
         const pyTests = names.some(n => PY_TEST_FILE.test(n))
         const near = isRoot || depth === 1 || touchedDirs.has(dir)
         if (!near) {
+          pyConfig.set(dir, ['pytest.ini', 'pyproject.toml', 'setup.cfg', 'tox.ini'].some(n => names.includes(n)))
           // Deeper than one level: only where python tests live, and then as their top directory.
           if (pyTests || names.includes('conftest.py')) pythonTop.add(dir.split('/')[0]!)
           continue
         }
         const texts: Record<string, string | null> = {}
         for (const n of READ_NAMES) if (names.includes(n)) texts[n] = await read(`${abs(dir)}/${n}`)
+        pyConfig.set(dir, names.includes('pytest.ini') || ['pyproject.toml', 'setup.cfg', 'tox.ini'].some(n => names.includes(n) && (typeof texts[n] !== 'string' || /pytest/i.test(texts[n]!))))
         for (const n of ['pyproject.toml', 'setup.cfg', 'tox.ini']) {
           if (names.includes(n) && texts[n] === null) warnings.push(`${dir || '.'}/${n} couldn't be read, so pytest isn't assumed from it`)
         }
@@ -423,8 +427,33 @@ export async function detectProjectChecks(io: ChecksIO, root: string, opts: Dete
         warnings.push(`the spec's commands could not be read: ${msg(e)}`)
       }
     }
+    dropCoveredPytest(checks, sources, pyConfig)
   } catch (e) {
     warnings.push(`check detection failed: ${msg(e)}`)
   }
   return finish()
+}
+
+// A plain pytest of a folder (`python -m pytest -q <dir>`, no other argument): its folder, '' for the root.
+const plainPytestDir = (argv: string[]) =>
+  (argv[0] === 'python' || argv[0] === 'python3') && argv[1] === '-m' && argv[2] === 'pytest' && argv[3] === '-q' && argv.length <= 5
+    ? (argv[4] ?? '').replace(/^\.\/|\/+$/g, '').replace(/^\.$/, '')
+    : null
+
+// Each python test runs once: a detected or spec pytest of a folder goes when a plain pytest of an ancestor
+// folder (or the root) runs too, since that one collects it. Kept: a folder with a pytest config of its own,
+// which a run from above ignores, and one the scan didn't list (its config unknown). The project's checks.json
+// and the checks option are their own choice and never get here.
+function dropCoveredPytest(checks: string[][], sources: Record<string, string>, pyConfig: Map<string, boolean>) {
+  const dirs = checks.filter(c => sources[c.join(' ')] === 'detected' || sources[c.join(' ')] === 'spec').map(plainPytestDir).filter((d): d is string => d !== null)
+  const covered = (dir: string) =>
+    dir !== '' && pyConfig.get(dir) === false && dirs.some(a => a !== dir && (a === '' || dir.startsWith(`${a}/`)))
+  for (let i = checks.length - 1; i >= 0; i--) {
+    const key = checks[i]!.join(' ')
+    if (sources[key] !== 'detected' && sources[key] !== 'spec') continue
+    const dir = plainPytestDir(checks[i]!)
+    if (dir === null || !covered(dir)) continue
+    checks.splice(i, 1)
+    delete sources[key]
+  }
 }

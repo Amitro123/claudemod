@@ -73,6 +73,28 @@ describe('detectChecks: generic and failure-proof', () => {
     expect(argvs(r)).toEqual(['python -m pytest -q'])
   })
 
+  // Each python test runs once: a plain pytest of a folder is dropped when a plain pytest of an ancestor
+  // (or the root) also runs, unless the folder has its own pytest config, which a run from above would ignore.
+  // Found in this repository: `pytest -q plugins/inspector` ran beside `pytest -q plugins` (56 s twice).
+  const AC = (cmd: string) => `# Spec\n\n## Acceptance criteria\n\n- \`${cmd}\` passes\n`
+  const COVERED: [string, Record<string, string>, { touched?: string[]; spec?: string; checksFile?: string; explicit?: string }, string[], string][] = [
+    ['a touched folder under a python top folder', { 'tools/test_a.py': '', 'plugins/inspector/tests/test_b.py': '', 'plugins/retro/tests/test_c.py': '' }, { touched: ['plugins/inspector/scripts/x.py'] }, ['python -m pytest -q tools', 'python -m pytest -q plugins'], "this repository's own shape"],
+    ['a touched folder holding its tests directly', { 'pkg/sub/test_a.py': '', 'pkg/other/test_b.py': '' }, { touched: ['pkg/sub/a.py'] }, ['python -m pytest -q pkg'], 'the test files in the touched folder itself'],
+    ['a name that only starts like its neighbour', { 'lib/test_a.py': '', 'lib-extra/test_b.py': '' }, {}, ['python -m pytest -q lib', 'python -m pytest -q lib-extra'], 'by path segment, not by prefix: lib does not cover lib-extra'],
+    ['a touched folder with its own pytest.ini', { 'plugins/a/pytest.ini': '', 'plugins/a/tests/test_a.py': '', 'plugins/b/tests/test_b.py': '' }, { touched: ['plugins/a/x.py'] }, ['python -m pytest -q plugins/a', 'python -m pytest -q plugins'], 'its own config is ignored when run from plugins, so not the same run'],
+    ['a touched folder with a pyproject naming pytest', { 'plugins/a/pyproject.toml': '[tool.pytest.ini_options]', 'plugins/a/tests/test_a.py': '', 'plugins/b/tests/test_b.py': '' }, { touched: ['plugins/a/x.py'] }, ['python -m pytest -q plugins/a', 'python -m pytest -q plugins'], 'the other form of its own config'],
+    ['a spec command inside a detected folder', { 'plugins/inspector/tests/test_b.py': '', 'plugins/retro/tests/test_c.py': '' }, { spec: AC('python -m pytest -q plugins/inspector/tests') }, ['python -m pytest -q plugins'], "PR #258's check list ran plugins/inspector/tests a third time"],
+    ['a spec command with options of its own', { 'plugins/inspector/tests/test_b.py': '' }, { spec: AC('python -m pytest -q plugins/inspector/tests -k parse') }, ['python -m pytest -q plugins', 'python -m pytest -q plugins/inspector/tests -k parse'], 'not a plain pytest of a folder: kept as written'],
+    ['a spec command under a root pytest', { 'pytest.ini': '', 'tools/test_a.py': '' }, { spec: AC('python -m pytest -q tools') }, ['python -m pytest -q'], 'the root covers every folder'],
+    ["the project's own checks.json", { '.factory/checks.json': JSON.stringify(['python -m pytest -q plugins', 'python -m pytest -q plugins/inspector']), 'plugins/inspector/tests/test_b.py': '' }, {}, ['python -m pytest -q plugins', 'python -m pytest -q plugins/inspector'], "the project's choice is not second-guessed"],
+    ['the checks option', { 'plugins/inspector/tests/test_b.py': '' }, { explicit: 'python -m pytest -q plugins; python -m pytest -q plugins/inspector' }, ['python -m pytest -q plugins', 'python -m pytest -q plugins/inspector'], "the person's choice is not second-guessed"],
+  ]
+  for (const [name, files, opts, want, why] of COVERED) {
+    test(`a pytest covered by an ancestor's runs once: ${name} (${why})`, async () => {
+      expect(argvs(await run(files, opts))).toEqual(want)
+    })
+  }
+
   test('a node repo: test, lint, typecheck, build scripts; the npm placeholder is not a test', async () => {
     const r = await run({ 'package.json': JSON.stringify({ scripts: { test: 'vitest', lint: 'eslint .', typecheck: 'tsc', build: 'tsc -b' } }) })
     expect(argvs(r)).toEqual(['npm test', 'npm run lint', 'npm run typecheck', 'npm run build'])
