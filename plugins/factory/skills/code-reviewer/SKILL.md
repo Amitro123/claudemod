@@ -41,7 +41,14 @@ Every file read stays in your context and is paid again at each later step. So:
 5. **Copies left behind**: search the repository for the logic the change replaced, by the
    expression itself, in every file type. A copy the spec's Code map doesn't mark out of scope,
    still on the old logic, is a major finding: the diff doesn't show it.
-6. **Performance traps**: work in a loop that belongs outside it, unbounded reads, N+1 calls,
+6. **Input from another program** (git, gh, a test runner, a model's answer, a file a person writes): list the
+   forms that program really produces and check each, not only the one the tests feed. git quotes a non-ASCII path
+   unless `-z` is used, keeps spaces, prints renames as two paths and may print CRLF; a path can come in Windows
+   form; a model writes a location as `a.ts:10`, `a.ts:10-12`, `a.ts#L10`, `**a.ts:10**` or an absolute path. A
+   form the code mishandles is a finding with that form as its input. When the change fixes one such form, the
+   others are in scope too: a fix that covers the reported form only comes back (2026-12-11: three of five
+   inspector leads were siblings of the day's own fixes).
+7. **Performance traps**: work in a loop that belongs outside it, unbounded reads, N+1 calls,
    blocking I/O where the code around is async.
 
 ## Report
