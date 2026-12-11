@@ -1,0 +1,1 @@
+| 2026-12-11 | factory: a findings section said twice counts once; fixed leftovers leave the file | 0 yes (4 of 4 answered; typesafe/jev-1.13, $0.0004; run on d3286ea) | — (nothing flagged; parser dedupe and file pruning are logic the four questions do not cover) |
