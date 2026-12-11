@@ -15,8 +15,9 @@ way, add its row to the table in `plugins/inspector/evals/premerge/README.md` (t
 changing something), which is how the check is measured.
 
 **[CI] A file per PR, not a line in a shared one.** That row goes in its own file,
-`plugins/inspector/evals/premerge/rows/<YYYY-MM-DD>-<branch>.md`, and a plugin's changelog entries in
-`plugins/<plugin>/changelog.d/<branch>.md`; the release collates both (`tools/fragments.py collate`). Two open PRs that
+`plugins/inspector/evals/premerge/rows/<YYYY-MM-DD>-<branch>.md`, a plugin's changelog entries in
+`plugins/<plugin>/changelog.d/<branch>.md`, and a new open item in `docs/open-items.d/<branch>.md` (unnumbered,
+under its section's heading); the release collates them (`tools/fragments.py collate`). Two open PRs that
 each appended to the table or under `## Unreleased` conflicted on GitHub, which ignores the table's union merge.
 `hygiene.yml` runs `tools/fragments.py check` on every PR but a release.
 
@@ -70,7 +71,7 @@ Each rule is marked:
   on it; reading the diff alone isn't enough. What matters is independent reasoning and evidence someone can
   run; a reviewer from another model family is welcome, not required.
 - **[review] What a reviewer didn't check stays open.** A NOT CHECKED item that touches the change is checked,
-  turned into a test, or listed in `docs/open-items.md`. The factory records its own reviewers' items in
+  turned into a test, or listed in `docs/open-items.md` (a new item through `docs/open-items.d/`). The factory records its own reviewers' items in
   `.factory/not-checked.jsonl` [CI-tested], but deciding what happens to each is review.
 - **[CI] No session links.** Commit messages and PR descriptions in this public repository carry no
   `Claude-Session:` line and no `claude.ai/code/session_` link. `hygiene.yml` runs `tools/no_session_links.py` on

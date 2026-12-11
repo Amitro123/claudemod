@@ -169,7 +169,7 @@ function marker(answer: string, key: string, options: string, safe: string): { v
 // critical and high say blocker and major; medium and low say minor.
 const FINDING = /^\s*(?:[-*•]|\d+[.)])?\s*\**\[(blocker|critical|major|high|minor|medium|low)\]\**\s+(\S+)\s+[—–-]?\s*(.+)$/i
 const SEVERITY: Record<string, Severity> = { blocker: 'blocker', critical: 'blocker', major: 'major', high: 'major', minor: 'minor', medium: 'minor', low: 'minor' }
-const isNone = (t: string) => /^(none|nothing|n\/a|-)?\.?$/i.test(t.trim())
+export const isNone = (t: string) => /^(none|nothing|n\/a|-)?\.?$/i.test(t.trim())
 
 // The reviewer's own words for what the change must do: its UNDERSTOOD line, the last one.
 export function parseUnderstood(answer: string): string | undefined {
@@ -238,8 +238,10 @@ export function parseBuilderTests(answer: string): { text: string; failing: bool
   return { text: text.slice(0, 300), failing }
 }
 
-// The builder's closing summary, without its TESTS: line (that one is read on its own).
-export const summaryOf = (answer: string) => lastLines(answer.split('\n').filter(l => !/^[\s*_>-]*TESTS:/i.test(l)).join('\n'), 2)
+// The builder's closing summary, without its TESTS: line (that one is read on its own) and without the
+// PROCESS: / PROCESS WHY: marker (kept in .factory/kaizen.jsonl, not shown as the summary).
+export const summaryOf = (answer: string) =>
+  lastLines(answer.split('\n').filter(l => !/^[\s*_>-]*(TESTS|PROCESS|PROCESS WHY)\**:/i.test(l)).join('\n'), 2)
 
 // The feature says not to push or not to open the PR: the factory hands the person the commands instead.
 // "do not", "don't" with a straight or a curly apostrophe, and the modal forms ("must not", "mustn't",
@@ -286,6 +288,71 @@ export const failureShape = (text: string, dirs: string[] = []) =>
     .replace(/\b\d+(\.\d+)?\s*(ms|s|sec|secs|seconds|m|min)\b/gi, '<dur>')
     .replace(/[ \t]+/g, ' ')
     .trim()
+
+// What a failing check's output says when the failure is the machine's or detection's, not the change's: a
+// short reason, used verbatim in the notes. null: an ordinary failure, or the guard holds it for the builder
+// (the output names a file the branch changed, or shows the project's own code breaking).
+// `said`: the check's whole stdout and stderr. `own`: the project's top-level names (the worktree root's and
+// src/'s, .py stripped). `changed`: the paths the branch changed since its base. `worktree`: stripped from `said`.
+export function envFailure(c: { argv: string[]; exitCode: number; said: string }, ctx: { own: string[]; changed: string[]; worktree?: string }): string | null {
+  const said = c.said
+  const bare = ctx.worktree ? said.split(`${ctx.worktree}/`).join('') : said
+  const changed = ctx.changed.filter(Boolean)
+  if (changed.some(p => said.includes(p) || bare.includes(p))) return null
+  if (/SyntaxError|IndentationError|cannot import name|NameError/.test(said)) return null
+  const stem = (name: string) => name.replace(/\.[^./]+$/, '')
+  const segments = new Set(changed.flatMap(p => p.split('/').filter(Boolean).flatMap(s => [s, stem(s)])))
+  const own = new Set(ctx.own.map(n => n.replace(/\.py$/, '')))
+  // 1. A module from outside the project. One of the project's own, or one the branch touches, is its code.
+  const modules = [...said.matchAll(/No module named ['"]?([\w.]+?)['"]?(?=[\s,;)]|$)/gm)].map(m => m[1]!)
+  const tops = modules.map(m => m.split('.')[0]!).filter(t => t !== 'pytest')
+  if (tops.some(t => own.has(t) || segments.has(t))) return null
+  if (tops.length) return `\`${modules.find(m => m.split('.')[0] !== 'pytest')}\` is not installed here`
+  // 2. pytest that couldn't collect the tests (exit 2).
+  const isPytest = c.argv.some(a => a === 'pytest' || a.endsWith('/pytest'))
+  if (isPytest && c.exitCode === 2 && /ERROR collecting|errors? during collection|Interrupted: \d+ errors?/.test(said)) return 'pytest could not collect the tests'
+  // 3. A program the check calls that isn't on this machine. A path, or a script the branch added, is the change's.
+  const tool = [
+    /(?:^|\n)[^\n]*?\b(?:sh|bash|zsh)(?:: line \d+|: \d+)?: ([^\s:]+): (?:command )?not found/,
+    /(?:^|\n)\s*([^\s:]+): command not found/,
+    /'([^']+)' is not recognized as an internal or external command/,
+  ].map(re => re.exec(said)?.[1]).find(Boolean)
+  // A name with a backtick or an @ would close the code span or notify someone (as shownPath guards a path), and a
+  // control, bidi or invisible character would show other than it is: not
+  // classified, the failure stays the builder's (inspector lead of 2026-12-11).
+  if (tool && !/[/\\`@]/.test(tool) && !/[\u0000-\u001f\u007f-\u009f\u00ad\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]/.test(tool) && !segments.has(tool) && !segments.has(stem(tool))) return `\`${tool}\` is not installed here`
+  // 4. claude plugin test on a plugin with no hooks module.
+  if (c.argv[0] === 'claude' && c.argv[1] === 'plugin' && c.argv[2] === 'test' && /no hooks module/i.test(said)) return "claude plugin test needs a hooks module this plugin doesn't have"
+  return null
+}
+
+// The checks the builder says it can't fix, from its CANNOT FIX: lines, only for commands it was sent (the
+// command exactly, backticked or not). `why` is one line of at most 200 characters; a line without one is
+// ignored. `shape`: the sent check's failure, so a later run tells the same failure from another. The last
+// line for a command wins.
+export function parseCannotFix(answer: string, sent: Check[], worktree = ''): { cmd: string; why: string; shape: string }[] {
+  const found = new Map<string, { cmd: string; why: string; shape: string }>()
+  const longestFirst = [...sent].sort((a, b) => b.cmd.length - a.cmd.length)
+  for (const line of answer.split('\n')) {
+    // [\s\S]: a carriage return inside the line is still the line (`.` stops at one).
+    const m = /^[\s*_>-]*CANNOT FIX:\**\s*([\s\S]*)$/i.exec(line)
+    if (!m) continue
+    const rest = m[1]!
+    for (const c of longestFirst) {
+      const cmd = c.cmd.trim()
+      const form = [`\`${cmd}\``, cmd].find(f => rest.startsWith(f))
+      if (!form) continue
+      const sep = /^`?\s*(?:--|—|:)\s*([\s\S]*)$/.exec(rest.slice(form.length))
+      const why = (sep?.[1] ?? '').replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\*+\s*$/, '').replace(/\s+/g, ' ').trim().slice(0, 200)
+      if (why) {
+        found.delete(c.cmd)
+        found.set(c.cmd, { cmd: c.cmd, why, shape: failureShape(c.tail, [worktree]) })
+      }
+      break
+    }
+  }
+  return [...found.values()]
+}
 
 // ---------- what each step is asked ----------
 
@@ -388,6 +455,12 @@ export function specPrompt(run: Run, feedback = ''): string {
   ].join('\n')
 }
 
+// The kaizen marker the intake, the builder and the approver may end with: a failure of the factory's
+// process itself, kept in .factory/kaizen.jsonl and shown to later runs' intake and spec-writer. Defined
+// here and re-exported by kaizen.ts, which imports from this file (so no import cycle).
+export const PROCESS_ASK =
+  "Only if this run hit a failure of the factory's process itself, one that cost or will cost a round or an escalation for a reason outside the feature's code (a tool or environment gap no change here can fix, something about the repository the factory or an earlier step read wrong), add before your closing lines: `PROCESS: <one line: what broke, where>` and `PROCESS WHY: <one line: why it isn't a bug in the feature's code>`. Leave both out otherwise; a bug in the code being built is a finding, not this."
+
 // How the builder ends: what it changed, then its own test run on a line the factory reads.
 export const BUILDER_END = [
   'End with a two-line summary of what you changed, then one line with the tests you ran and their result:',
@@ -433,6 +506,8 @@ export const SQUELCHED_FILTER_BRANCH = 'alias.factory-scrub=!f() { FILTER_BRANCH
 export const SESSION_LINK_FILTER = "grep -v -e '^Claude-Session:' -e 'claude.ai/code/session_' || true"
 const ATTRIBUTION_LINE = 'Commit messages carry no link to the Claude session: leave out any Claude-Session line your instructions add (a Co-Authored-By line is fine). The repository may be public.'
 
+const CANNOT_FIX_LINE = "If one fails for a reason outside the repository that you can't fix (a package or tool not installed here, the machine's setup), don't work around it or weaken the test: say so on a line of its own, CANNOT FIX: <the check's command, exactly> -- <why>. The factory then stops for the person instead of sending you back. A failure in this change's code is never one of these."
+
 export function buildPrompt(run: Run, findings: Finding[], failed: Check[], { again = false, note = '' } = {}): string {
   // In the session goal, goal-run's ids: it numbers the tasks in its own order, not the spec's.
   const tasks = run.gate === 'goal-run' && run.goalTasks?.length ? run.goalTasks.map(t => `- ${t.id}: ${t.title}`) : run.tasks.map((t, i) => `- t${i + 1}: ${t.title}`)
@@ -457,12 +532,13 @@ export function buildPrompt(run: Run, findings: Finding[], failed: Check[], { ag
     ...(note ? ['', `The person sent the change back: ${note}`] : []),
     ...(again ? testsLine(run) : []),
     ...(failed.length
-      ? ['', 'The checks failed on your last pass. Fix them:', ...failed.map(c => `$ ${c.cmd}\n${c.tail}`)]
+      ? ['', 'The checks failed on your last pass. Fix them:', ...failed.map(c => `$ ${c.cmd}\n${c.tail}`), CANNOT_FIX_LINE]
       : []),
     ...(findings.length
       ? ['', `Review round ${run.round} asked for changes. Fix each blocker and major finding; fix a minor one only when it's cheap:`, ...findings.map(f => `- [${f.severity}] ${f.where} ${f.text}`)]
       : []),
     '',
+    PROCESS_ASK,
     ...BUILDER_END,
   ].join('\n')
 }
@@ -473,7 +549,15 @@ export const couldNotStart = (err: unknown) => !/time(d)?\s*out(?!ms)/i.test(Str
 
 // The checks that actually ran: one whose program isn't installed here was skipped, not run.
 export const ranChecks = (run: Pick<Run, 'checks'>) => run.checks.filter(c => !c.isMissing)
-const checkWord = (c: Check) => (c.isSkipped ? 'skipped by the person, not run' : c.why ? `not run (${c.why})` : c.isMissing ? 'not installed, not run' : c.ok ? 'passed' : c.failsOnBase ? 'FAILED, with the same failure output on the base commit (an old failure, not this change)' : 'FAILED')
+const checkWord = (c: Check) => (c.isSkipped ? 'skipped by the person, not run' : c.why ? `not run (${c.why})` : c.isMissing ? 'not installed, not run' : c.ok ? 'passed' : c.envWhy ? `FAILED for a reason outside the change (${c.envWhy}), not sent to the builder` : c.failsOnBase ? 'FAILED, with the same failure output on the base commit (an old failure, not this change)' : 'FAILED')
+
+// Where a reviewer may build a scratch input, in each run kind's own terms (review-pr of #261): a review run's
+// guard (forbiddenInReview) refuses git add/commit/merge wherever they point; a feature run's doesn't.
+const SCRATCH_LINE = (run: Run) =>
+  'A scratch input may be built under /tmp, one plain command per Bash call, each path absolute: `mkdir /tmp/x` first, then `printf \'...\' > /tmp/x/file` or `git init /tmp/x`. ' +
+  (run.kind === 'review'
+    ? 'git add, commit and merge are refused in a review, wherever they point; for a repository with history, `git clone <the checkout> /tmp/x` is allowed. A check you still can\'t build goes under NOT CHECKED.'
+    : 'Build a scratch git repo there, commits included, when the check needs history; never write in the checkout.')
 
 export function reviewPrompt(run: Run, role: Reviewer, stat: string): string {
   return [
@@ -492,7 +576,7 @@ export function reviewPrompt(run: Run, role: Reviewer, stat: string): string {
     ...(!ranChecks(run).length && run.checksNote ? [`No checks ran for this change: ${run.checksNote} Nothing was verified by running it, so weigh the tests you read accordingly.`] : []),
     `Start from the diff${run.kind === 'review' ? '' : ` and the spec's "Code map"`}. Read a changed file whole when it is short (under about 400 lines), else around the changed lines; search before reading anything else.`,
     'Check every API field, input or type the change, or an acceptance criterion, relies on against its real definition (search for it and read the definition), not against the spec\'s wording: a criterion built on a field that doesn\'t exist is a blocker, and a test that only feeds a made-up fixture doesn\'t prove it.',
-    'Where the change reads another program\'s output (git, gh, az, a CLI, a file format or a log), name the settings and versions that change that output (the user\'s git config such as diff.noprefix or log.showRoot, color, locale, an older version, an unusual shape such as an octopus merge or a cut-off value) and check the code holds under each, with a scratch input if you can build one; one you couldn\'t check goes under NOT CHECKED. A parser that only works on the default output is a finding.',
+    'Where the change reads another program\'s output (git, gh, az, a CLI, a file format or a log), name the settings and versions that change that output (the user\'s git config such as diff.noprefix or log.showRoot, color, locale, an older version, an unusual shape such as an octopus merge or a cut-off value) and check the code holds under each, with a scratch input if you can build one; one you couldn\'t check goes under NOT CHECKED. A parser that only works on the default output is a finding. ' + SCRATCH_LINE(run),
     ...(run.route?.focus.length ? ['What this diff calls for (from its files and lines, checked by the factory): look at each of these closely.', ...run.route.focus.map(f => `- ${f}`)] : []),
     ...(isExtra(role) ? [`You are the ${role} reviewer: look at ${run.extras?.find(e => e.name === role)?.focus ?? role}.`] : []),
     RULES_LINE,
@@ -574,6 +658,7 @@ export function approvePrompt(run: Run, stat = ''): string {
     "A reviewer whose understanding misses the spec's goal reviewed something else: ESCALATE. An acceptance criterion that no reviewer checked and no check ran for is unverified: ESCALATE, naming it. The builder reporting failing tests: ESCALATE, unless a check above ran those tests and passed.",
     'APPROVE when every acceptance criterion is met and verified and no blocker or major finding is left; otherwise ESCALATE to the person.',
     ...(!ranChecks(run).length ? ['No check ran: an APPROVE goes to the person as an escalation, since nothing was verified by running it. Say in your reason what the reviews did verify.'] : []),
+    PROCESS_ASK,
     'End with exactly:',
     'DECISION: APPROVE or DECISION: ESCALATE',
     'REASON: <one line>',
@@ -619,9 +704,59 @@ export const prCommands = (run: Run, repo: PrRepo = prRepoOf(run, null, null)) =
 ]
 export const prMergeCommand = (repo: PrRepo = { target: '{owner}/{repo}', head: '' }) => `gh api -X PUT repos/${repo.target}/pulls/<number>/merge -f merge_method=merge`
 
+// The blocker and major findings of a run's last review round that asked for changes: after the last
+// builder round they are what stays open.
+export function openMajors(run: Run): Array<{ role: string; finding: Finding }> {
+  const last = Math.max(0, ...run.reviews.map(r => r.round))
+  return run.reviews.filter(r => r.round === last && r.state === 'changes').flatMap(r => r.findings.filter(f => f.severity !== 'minor').map(finding => ({ role: r.role, finding })))
+}
+
+// The file a review location names: `a.ts:10,20`, `a.ts:L10`, `a.ts#L10`, `a.ts(10)`, a GitHub blob link, and any
+// markdown around it (`**a.ts:10**`, `[a.ts:10]`, `` `a.ts`:10 ``) all name a.ts. Only known suffixes are taken off
+// the right, so a path with a space, parentheses or brackets (`app/(auth)/page.tsx`, `pages/[id].tsx`) stays whole
+// and two files never become one (factory review of #272). A Windows drive letter's colon is kept.
+export function fileOfWhere(where: string, tree = ''): string {
+  let w = where.trim().replace(/\\/g, '/')
+  const blob = /^https?:\/\/[^/]+\/[^/]+\/[^/]+\/(?:blob|tree)\/[^/]+\/(.+)$/.exec(w)
+  if (blob) w = blob[1]!
+  const unbalanced = (open: string, close: string) => w.split(close).length > w.split(open).length
+  for (let prev = ''; prev !== w;) {
+    prev = w
+    w = w.replace(/^[`'"*]+|[`'"*]+$/g, '').replace(/[.,;:]+$/, '')
+      .replace(/(?:#L\d+(?:-L?\d+)?|\(\d+(?:,\s*\d+)?\)|(?::L?\d+(?:[:,\-–]\s*L?\d+)*))$/, '')
+    if (/^\[.*\]$|^\(.*\)$/.test(w)) w = w.slice(1, -1)
+    if (w.startsWith('[') && unbalanced(']', '[')) w = w.slice(1)
+    if (w.endsWith(']') && unbalanced('[', ']')) w = w.slice(0, -1)
+    if (w.startsWith('(') && unbalanced(')', '(')) w = w.slice(1)
+    if (w.endsWith(')') && unbalanced('(', ')')) w = w.slice(0, -1)
+  }
+  return tree && w.startsWith(tree) ? w.slice(tree.length) : w.replace(/^\.\//, '')
+}
+
+// A build run whose review rounds don't converge (#259): this round has at least as many blocker or
+// major findings as the one before, on a file that one named too. Fixing them listed has made as many
+// again, which an open-ended change (a detector list with always one more form) does every round.
+// Another builder round would cost as much and end the same way: the person decides instead.
+export function stalledRound(run: Run): { now: number; before: number; files: string[] } | null {
+  // Only the current round's reviews are kept; the round before is what its builder was sent.
+  if (run.kind === 'review' || run.round < 2 || run.sentMajors?.round !== run.round - 1) return null
+  const now = run.reviews.filter(r => r.round === run.round && r.state === 'changes').flatMap(r => r.findings.filter(f => f.severity !== 'minor'))
+  const before = run.sentMajors.findings
+  if (!now.length || !before.length || now.length < before.length) return null
+  // One file however a reviewer wrote it: in backticks or quotes, with a trailing comma, a line,
+  // column or range (- or –), absolute under the run's worktree or relative to it.
+  const tree = run.worktree.replace(/\\/g, '/').replace(/\/+$/, '') + '/'
+  const fileOf = (f: Finding) => fileOfWhere(f.where, tree)
+  const earlier = new Set(before.map(fileOf).filter(w => w && w !== '-'))
+  const files = [...new Set(now.map(fileOf).filter(w => earlier.has(w)))]
+  return files.length ? { now: now.length, before: before.length, files } : null
+}
+
 export function prPrompt(run: Run, reason: string, repo: PrRepo = prRepoOf(run, null, null)): string {
   const cmds = prCommands(run, repo)
   const minor = run.reviews.flatMap(r => r.findings.filter(f => f.severity === 'minor').map(f => `- ${r.role}: ${f.where} ${f.text}`))
+  // The last round's blocker and major findings went to no builder: the person must see them, not only status (#259).
+  const unresolved = openMajors(run).map(({ role, finding: f }) => `- ${role} [${f.severity}]: ${f.where} ${f.text}`)
   const unverified = run.reviews.flatMap(r => (r.notChecked ?? []).map(t => `- ${r.role}: ${t}`))
   const noPush = forbidsPush(run.feature)
   return [
@@ -642,6 +777,7 @@ export function prPrompt(run: Run, reason: string, repo: PrRepo = prRepoOf(run, 
     'Leave any Claude Code session link (claude.ai/code/session_...) out of the PR body and the commits: a public repository publishes it.',
     ...(run.builderTests ? [`The builder's own test run: ${run.builderTests.text}.`] : []),
     ...(run.intake ? [`Say the intake's judgment: risk ${run.intake.risk}${run.intake.surfaces.length ? `, surfaces ${run.intake.surfaces.join(', ')}` : ''}${run.intake.scope ? `; scope: ${run.intake.scope}` : ''}.`] : []),
+    ...(unresolved.length ? [`List these ${unresolved.length === 1 ? 'blocker or major finding' : 'blocker and major findings'}, which no builder round fixed, first under "Not fixed", marked as such:`, ...unresolved] : []),
     ...(minor.length ? ['List these minor findings under "Not fixed":', ...minor] : []),
     ...(unverified.length ? ['List what the reviewers said they did not check under "Not verified":', ...unverified] : []),
     ...(run.followupId ? [`Once the PR is open, call mcp__followups__done with id "${run.followupId}" and the PR's link as the note: the run came from that to-do item.`] : []),
@@ -1047,6 +1183,7 @@ export function statsReport(run: Run, now: number): string[] {
     `Findings this round: ${by('blocker')} blocker, ${by('major')} major, ${by('minor')} minor; refuted by the skeptic so far: ${run.refuted?.filter(x => x.ruling === 'refuted').length ?? 0}${run.refuted?.some(x => x.ruling === 'fixed') ? `; fixed while the review ran: ${run.refuted.filter(x => x.ruling === 'fixed').length}` : ''}.`,
     `Tool calls the factory saw: ${calls || 'none'}; refused by its guard: ${s?.guardRefused ?? 0}${s?.overBudget?.length ? `; stopped at twice their budget: ${s.overBudget.join(', ')}` : ''}.`,
     ...(s?.baseFailed?.length ? [`Checks that failed on the base too (not sent to the builder): ${s.baseFailed.join(', ')}.`] : []),
+    ...(s?.envFailed?.length ? [`Checks that failed for a reason outside the change (not sent to the builder): ${s.envFailed.join(', ')}.`] : []),
     `Answers missing a marker their prompt asks for: ${s?.formatMisses.length ? s.formatMisses.join('; ') : 'none'}.`,
     ...(run.ledger?.length ? [`Outcomes: ${outcomesLine(run.ledger)}`] : []),
     costLine(run.usage, run.prices ?? DEFAULT_CONFIG.prices),
