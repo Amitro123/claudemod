@@ -32,14 +32,17 @@ export const DEFAULT_ESCALATE_PATHS: readonly string[] = [
   '.github/workflows/*', '.github/actions/*', '.gitlab-ci.yml', '.gitlab-ci.yaml', '.circleci/*', '.buildkite/*',
   'Jenkinsfile', 'azure-pipelines.yml', 'bitbucket-pipelines.yml',
   // Dependency manifests: new code from outside the repository.
-  'package.json', 'pyproject.toml', 'requirements*.txt', 'Pipfile', 'setup.py', 'setup.cfg', 'Cargo.toml', 'go.mod',
-  'Gemfile', 'composer.json', 'pom.xml', 'build.gradle', 'build.gradle.kts',
+  'package.json', 'pyproject.toml', 'requirements*.txt', 'requirements/*', 'constraints.txt', 'Pipfile', 'setup.py',
+  'setup.cfg', 'Cargo.toml', 'go.mod', 'Gemfile', 'composer.json', 'pom.xml', 'build.gradle', 'build.gradle.kts',
+  'Dockerfile', '.github/dependabot.yml', '.pre-commit-config.yaml', '.yarnrc.yml',
   // Lockfiles: the exact versions that get installed.
   'package-lock.json', 'npm-shrinkwrap.json', 'yarn.lock', 'pnpm-lock.yaml', 'bun.lock', 'bun.lockb', 'poetry.lock',
   'uv.lock', 'Pipfile.lock', 'Cargo.lock', 'go.sum', 'Gemfile.lock', 'composer.lock',
   // Secrets and auth.
   '.env', '.env.*', '*.pem', '*.key', '*.p12', '*.pfx', 'id_rsa*', 'id_ecdsa*', 'id_ed25519*', '.npmrc', '.pypirc',
   '.netrc', '*secret*', '*credential*', 'auth', 'auth.*', 'oauth*',
+  // This floor's own control: a repository that tracks it could otherwise weaken escalate_paths unnoticed.
+  '.factory/config.json',
 ]
 
 // The defaults: the table from the factory's design. The builder always runs on opus; a diff that

@@ -3225,7 +3225,7 @@ describe('the intake decides before the spec (intake on)', () => {
 
   test('escalate_paths: the defaults, a replacement, an addition, [] and a wrong value', () => {
     expect(parseConfig(null).escalatePaths).toEqual([...DEFAULT_ESCALATE_PATHS])
-    for (const p of ['.github/workflows/*', 'package.json', 'pyproject.toml', 'requirements*.txt', 'Cargo.toml', 'go.mod', 'package-lock.json', 'yarn.lock', 'pnpm-lock.yaml', 'poetry.lock', 'Cargo.lock', 'go.sum', '.env', '*.pem', '*secret*', '*credential*']) expect(DEFAULT_ESCALATE_PATHS).toContain(p)
+    for (const p of ['.github/workflows/*', 'package.json', 'pyproject.toml', 'requirements*.txt', 'Cargo.toml', 'go.mod', 'package-lock.json', 'yarn.lock', 'pnpm-lock.yaml', 'poetry.lock', 'Cargo.lock', 'go.sum', '.env', '*.pem', '*secret*', '*credential*', 'requirements/*', 'constraints.txt', 'Dockerfile', '.github/dependabot.yml', '.pre-commit-config.yaml', '.yarnrc.yml', '.factory/config.json']) expect(DEFAULT_ESCALATE_PATHS).toContain(p)
     const extra = parseConfig('{"escalate_paths_extra":["plugins/factory/*"]}')
     expect(extra.escalatePaths).toEqual([...DEFAULT_ESCALATE_PATHS, 'plugins/factory/*'])
     expect(extra.warnings).toEqual([])
@@ -3266,6 +3266,13 @@ describe('the intake decides before the spec (intake on)', () => {
     ['src/author.ts', null, 'auth is a whole segment, not a prefix'],
     ['.github/CODEOWNERS', null, 'under .github but not a workflow or action'],
     ['src/sum/go.summary', null, 'go.sum is a whole name'],
+    ['requirements/base.txt', 'requirements/*', "pip's folder layout, not just requirements*.txt"],
+    ['constraints.txt', 'constraints.txt', 'a pip constraints file'],
+    ['Dockerfile', 'Dockerfile', 'the image a build runs from'],
+    ['.github/dependabot.yml', '.github/dependabot.yml', 'automated dependency-bump PRs'],
+    ['.pre-commit-config.yaml', '.pre-commit-config.yaml', 'hooks that run with the repository'],
+    ['.yarnrc.yml', '.yarnrc.yml', "yarn's own config (a plugin, a registry)"],
+    ['.factory/config.json', '.factory/config.json', "this floor's own control (F1/retro review of #258)"],
   ]
   for (const [path, pattern, why] of ESCALATION_TABLE) {
     test(`escalationHits with the defaults: ${path} -> ${pattern ?? 'no match'} (${why})`, () => {
