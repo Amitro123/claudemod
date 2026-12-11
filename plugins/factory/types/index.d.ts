@@ -128,6 +128,10 @@ export type Run = {
   // The blocker and major findings the last builder round was sent, by review round: what the next
   // round's are compared with, to stop rounds that don't converge (#259).
   sentMajors?: { round: number; findings: Finding[] }
+  // Every finding the last builder round was sent, with its reviewer, by review round: the next round's
+  // reviewers check each again, so one that isn't fixed is said again, not forgotten. Unlike sentMajors a
+  // rework keeps it: what was found is still open until a reviewer sees it fixed.
+  carried?: { round: number; findings: Array<Finding & { role: string }> }
   // How the run went, for its record and the status: builder starts, the run agents' tool calls the
   // mod saw (by role), the calls its guard refused, and answers that missed a marker their prompt asks for.
   stats?: { builderStarts: number; toolCalls: Record<string, number>; guardRefused: number; formatMisses: string[]; overBudget?: string[]; baseFailed?: string[]; envFailed?: string[] }

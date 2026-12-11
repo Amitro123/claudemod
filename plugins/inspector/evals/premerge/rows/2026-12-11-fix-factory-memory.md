@@ -1,0 +1,1 @@
+| 2026-12-11 | factory: keep what a run saw and didn't settle | 0 yes (4 of 4 answered; typesafe/jev-1.13, $0.0004; run on 4b76a48) | — (nothing flagged; the memory between rounds and the leftovers file are logic the four questions do not cover) |
