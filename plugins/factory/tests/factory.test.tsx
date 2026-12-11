@@ -12,7 +12,8 @@ import { approvePrompt, stalledRound } from '../hooks/flow'
 import { costLine, DEFAULT_CONFIG, DEFAULT_ESCALATE_PATHS, escalationHits, globMatch, parseConfig, protectedHits, shownPath } from '../hooks/config'
 import { issueFile, parsePages, parseRestIssue, parseRestIssueList, queueLines, refusal, trustedComments, type Issue } from '../hooks/issues'
 import { envFailure, parseCannotFix } from '../hooks/flow'
-import { carriedBlock, LEFTOVERS_ASK_REVIEW, LEFTOVERS_HEAD, leftoversBlock, leftoversDoc } from '../hooks/leftovers'
+import { carriedBlock, LEFTOVERS_ASK_REVIEW, LEFTOVERS_HEAD, leftoversBlock, leftoversDoc, onChanged, parseFixedEarlier, withoutFixed } from '../hooks/leftovers'
+import { REVIEW_274 } from './support/review-274'
 import { parseBuilderTests as builderTestsOf, nextActionsOf, forbidsPush, parseBuilderTests, parseNotChecked, parseUnderstood, summaryOf } from '../hooks/flow'
 import { cleanFeature, couldNotStart, detectChecks, detectSetup, leftOut, neverCommit, slugOf, untrackedOf, modelsFor, parseDecision, parseSize, parseSkills, progressNote, titleOf, parseTasks, parseVerdict, planPrompt, specPrompt, splitChecks } from '../hooks/flow'
 import { factoryArgs, goalPrompt, startLine, factoryPlanApprovedArgs, factoryPlanResultArgs, PLAN_APPROVED_FOR_FACTORY, planApprovedForFactory, PLAN_KEPT_FOR_FACTORY, planChangesForFactory } from '../hooks/texts'
@@ -4606,5 +4607,141 @@ describe('the leftovers file, read and written', () => {
     expect(carriedBlock({ ...run, round: 1, carried } as Run)).toEqual([])
     expect(carriedBlock({ ...run, kind: 'review', carried } as Run)).toEqual([])
     expect(carriedBlock({ ...run } as Run)).toEqual([])
+  })
+})
+
+// Open item of #274: a reviewer that writes its findings out, then lists them again in the format's closing block,
+// had every finding counted twice. Each row's name is its reason.
+describe('parseVerdict: a FINDINGS section said twice counts once', () => {
+  test("the real answer of #274's code reviewer: 5 findings, the detailed ones kept", () => {
+    const v = parseVerdict(REVIEW_274)
+    expect(v.findings).toHaveLength(5)
+    expect(v.findings[0]!.text).toMatch(/takes minors from every round/)
+    expect(v.findings.map(f => f.where.replace(/^.*\/plugins\//, ''))).toEqual(['factory/hooks/leftovers.ts:71', 'factory/hooks/register.tsx:1486', 'factory/hooks/leftovers.ts:89', 'factory/hooks/leftovers.ts:113-114', 'factory/tests/factory.test.tsx:4423'])
+  })
+  const two = (a: string[], b: string[]) => ['FINDINGS:', ...a, '', 'VERDICT: CHANGES', 'FINDINGS:', ...b].join('\n')
+  const rows: Array<[string, string, number]> = [
+    ['one section, two findings on one file: both stay', 'VERDICT: CHANGES\nFINDINGS:\n- [major] a.ts:1 x\n- [major] a.ts:9 y', 2],
+    ['the summary names another line of the same file: the same finding', two(['- [major] a.ts:12 long'], ['- [major] a.ts:12-14 short']), 1],
+    ['two on one file, said twice: two', two(['- [major] a.ts:1 x', '- [major] a.ts:9 y'], ['- [major] a.ts:1 x', '- [major] a.ts:9 y']), 2],
+    ['the summary has one more than the detail: it is kept', two(['- [major] a.ts:1 x'], ['- [major] a.ts:1 x', '- [major] a.ts:9 y']), 2],
+    ['another severity in the summary is another finding', two(['- [minor] a.ts:1 x'], ['- [major] a.ts:1 x']), 2],
+    ['another file in the summary is another finding', two(['- [major] a.ts:1 x'], ['- [major] b.ts:1 x']), 2],
+    ['"FINDINGS: none" first, then the list: nothing dropped', 'FINDINGS: none\nVERDICT: CHANGES\nFINDINGS:\n- [major] a.ts:1 x', 1],
+    // Review of #275 F5: the detail absolute, the summary relative (and the other way): one finding.
+    ['an absolute path in the detail, a relative one in the summary', two(['- [major] /w/tree/src/a.ts:10 long'], ['- [major] src/a.ts:10 short']), 1],
+    ['a relative path in the detail, an absolute one in the summary', two(['- [major] src/a.ts:10 long'], ['- [major] /w/tree/src/a.ts:10 short']), 1],
+    ['a Windows path in both', two(['- [major] C:\\w\\src\\a.ts:10 long'], ['- [major] C:\\w\\src\\a.ts:10 short']), 1],
+    ['numbered and bold finding lines', two(['1. **[major]** a.ts:1 x'], ['- [major] a.ts:1 x']), 1],
+  ]
+  for (const [why, answer, n] of rows) test(why, () => expect(parseVerdict(answer).findings).toHaveLength(n))  // Review of #275 F1: a new finding on the same file listed first in the summary takes nothing from the repeat.
+  test('a new finding first in the summary: the repeat is dropped, the new one kept with its text', () => {
+    const v = parseVerdict(two(['- [blocker] a.ts:10 A in detail'], ['- [blocker] a.ts:200 B is new', '- [blocker] a.ts:10 A short']))
+    expect(v.findings.map(f => f.text)).toEqual(['A in detail', 'B is new'])
+  })
+})
+
+describe('entries a later run fixed leave the file', () => {
+  const FILE = '/repo/.factory/rate-limiter/docs/factory/open-findings.md'
+  const OLD = `${LEFTOVERS_HEAD}\n\n## 2026-12-01 · Old run (\`factory/old\`)\n\n- **major** · code · \`src/mw.ts:30\` · a DELETE is not caught\n\n## 2026-12-02 · Other (\`factory/o\`)\n\n- **minor** · code · \`src/other.ts:2\` · a name\n`
+  test('parseFixedEarlier: the places, cleaned and once each; a placeholder or none is no place', () => {
+    expect(parseFixedEarlier('x\nFIXED EARLIER: `src/mw.ts:30`\n**FIXED EARLIER:** src/mw.ts:30\nFIXED EARLIER: none\nFIXED EARLIER: <its place>')).toEqual(['src/mw.ts:30'])
+  })
+  test('onChanged: a place under the project, under another run\'s worktree, or relative, is on the changed file (review of #275 F2)', () => {
+    const roots = ['/repo/.factory/rate-limiter', '/repo']
+    expect(onChanged('/repo/src/mw.ts:30', ['src/mw.ts'], roots)).toBe(true)
+    expect(onChanged('/repo/.factory/old-run/src/mw.ts:30', ['src/mw.ts'], roots)).toBe(true)
+    expect(onChanged('/repo/.factory/rate-limiter/src/mw.ts:30', ['src/mw.ts'], roots)).toBe(true)
+    expect(onChanged('src/mw.ts:30', ['src/mw.ts'], roots)).toBe(true)
+    expect(onChanged('C:\\repo\\src\\mw.ts:30', ['src/mw.ts'], ['C:\\repo'])).toBe(true)
+    // The controls: a sibling folder, another file, no place.
+    expect(onChanged('other/src/mw.ts:30', ['src/mw.ts'], roots)).toBe(false)
+    expect(onChanged('/repo/src/mw.tsx:30', ['src/mw.ts'], roots)).toBe(false)
+    expect(onChanged('', ['src/mw.ts'], roots)).toBe(false)
+  })
+  test('withoutFixed: two entries at one place are left for the person (review of #275 F3)', () => {
+    const two = `${OLD}\n## 2026-12-03 · Again (\`factory/a\`)\n\n- **minor** · code · \`src/mw.ts:30\` · another finding on the line\n`
+    const out = withoutFixed(two, ['src/mw.ts:30'])
+    expect(out.removed).toBe(0)
+    expect(out.ambiguous).toEqual(['src/mw.ts:30'])
+    expect(out.text).toBe(two)
+  })
+  test('withoutFixed: a heading that had no entry before stays (review of #275 F4)', () => {
+    const notes = OLD.replace(LEFTOVERS_HEAD, `${LEFTOVERS_HEAD}\n\n## Notes`)
+    const out = withoutFixed(notes, ['src/mw.ts:30'])
+    expect(out.text).toContain('## Notes')
+    expect(out.text).not.toContain('Old run')
+  })
+  test('withoutFixed: the entry and its empty section go, the rest stays as it was', () => {
+    const out = withoutFixed(OLD, ['src/mw.ts:30'])
+    expect(out.removed).toBe(1)
+    expect(out.text).not.toContain('Old run')
+    expect(out.text).toContain('## 2026-12-02 · Other')
+    expect(out.text.startsWith(LEFTOVERS_HEAD)).toBe(true)
+    expect(withoutFixed(OLD, ['src/mw.ts:31'])).toEqual({ text: OLD, removed: 0, ambiguous: [] })
+  })
+  test('a reviewer that checked the change fixes an entry: the approved run deletes it in its commit', { options: { autoPr: 'on' } }, async ($, on) => {
+    const w = engine(on, { outputs: { 'git diff --name-only -z abc123 HEAD': { exitCode: 0, stdout: 'src/mw.ts\0', stderr: '' } } })
+    w.written[FILE] = OLD
+    await toReviews($)
+    const clean = 'VERDICT: PASS\nFINDINGS: none\nNOT CHECKED: none'
+    await answer($, 'a3', clean)
+    // The other file is not touched by this change: its entry stays, whatever a reviewer says.
+    await answer($, 'a4', `${clean}\nFIXED EARLIER: src/mw.ts:30\nFIXED EARLIER: src/other.ts:2`)
+    await answer($, 'a5', 'DECISION: APPROVE\nREASON: spec met')
+    await settled()
+    expect(w.written[FILE]).not.toContain('a DELETE is not caught')
+    expect(w.written[FILE]).toContain('src/other.ts:2')
+    expect(w.ran).toContain('git commit -m factory: delete the open findings this run fixed -- docs/factory/open-findings.md')
+    expect(w.sent.at(-1)).toMatch(/fixes 1 entry earlier runs left in docs\/factory\/open-findings\.md/)
+  })
+
+  const ABS = `${LEFTOVERS_HEAD}\n\n## 2026-12-01 · Old run (\`factory/old\`)\n\n- **major** · code · \`/repo/.factory/old/src/mw.ts:30\` · a DELETE is not caught\n`
+  const clean = 'VERDICT: PASS\nFINDINGS: none\nNOT CHECKED: none'
+  const fixedBy = async ($: Engine, place: string) => {
+    await toReviews($)
+    await answer($, 'a3', clean)
+    await answer($, 'a4', `${clean}\nFIXED EARLIER: ${place}`)
+    await answer($, 'a5', 'DECISION: APPROVE\nREASON: spec met')
+    await settled()
+  }
+  test('an entry an earlier run wrote with its own worktree\'s absolute path is deleted by that place (review of #275 F2)', { options: { autoPr: 'on' } }, async ($, on) => {
+    const w = engine(on, { outputs: { 'git diff --name-only -z abc123 HEAD': { exitCode: 0, stdout: 'src/mw.ts\0', stderr: '' } } })
+    w.written[FILE] = ABS
+    await fixedBy($, '/repo/.factory/old/src/mw.ts:30')
+    expect(w.written[FILE]).not.toContain('a DELETE is not caught')
+  })
+  // A reviewer's NOT CHECKED of #275: a claim belongs to its round. Round 2's reviewers didn't restate it (the
+  // builder's later work may have undone the fix), so it deletes nothing.
+  test('a FIXED EARLIER of round 1 that round 2 does not restate deletes nothing', { options: { autoPr: 'on', skeptic: 'off' } } as never, async ($: Engine, on: On) => {
+    const w = engine(on, { outputs: { 'git diff --name-only -z abc123 HEAD': { exitCode: 0, stdout: 'src/mw.ts\0', stderr: '' } } })
+    w.written[FILE] = ABS
+    await toReviews($)
+    await answer($, 'a3', clean)
+    await answer($, 'a4', `${CHANGES}\nFIXED EARLIER: /repo/.factory/old/src/mw.ts:30`)
+    await answer($, 'a5', 'fixed')
+    await answer($, 'a6', clean)
+    await answer($, 'a7', clean)
+    await answer($, 'a8', 'DECISION: APPROVE\nREASON: spec met')
+    await settled()
+    expect(w.written[FILE]).toBe(ABS)
+  })
+  test('when the changed files can\'t be read, nothing is deleted', { options: { autoPr: 'on' } }, async ($, on) => {
+    const w = engine(on, { outputs: { 'git diff --name-only -z abc123 HEAD': { exitCode: 128, stdout: '', stderr: 'fatal: bad revision' } } })
+    w.written[FILE] = ABS
+    await fixedBy($, '/repo/.factory/old/src/mw.ts:30')
+    expect(w.written[FILE]).toBe(ABS)
+    expect(w.ran.some(c => c.includes('delete the open findings'))).toBe(false)
+  })
+  test('a delete-only commit that fails puts the file back as it was', { options: { autoPr: 'on' } }, async ($, on) => {
+    const w = engine(on, { outputs: {
+      'git diff --name-only -z abc123 HEAD': { exitCode: 0, stdout: 'src/mw.ts\0', stderr: '' },
+      'git commit -m factory: delete the open findings this run fixed -- docs/factory/open-findings.md': { exitCode: 1, stdout: '', stderr: 'pre-commit hook failed' },
+    } })
+    w.written[FILE] = ABS
+    await fixedBy($, '/repo/.factory/old/src/mw.ts:30')
+    expect(w.written[FILE]).toBe(ABS)
+    expect(w.ran).toContain('git reset -q -- docs/factory/open-findings.md')
+    expect(w.toasts.at(-1)).toMatch(/could not be committed/)
   })
 })

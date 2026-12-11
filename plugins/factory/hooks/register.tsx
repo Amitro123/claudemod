@@ -38,6 +38,7 @@ import {
   prRepoOf,
   reviewPrompt,
   extrasFrom,
+  fileOfWhere,
   isExtra,
   LENSES,
   MAX_EXTRAS,
@@ -96,7 +97,7 @@ import {
   openMajors,
   stalledRound,
 } from './flow'
-import { carriedBlock, carriedOf, LEFTOVERS_ASK_PLAN, LEFTOVERS_ASK_REVIEW, LEFTOVERS_FILE, leftoversBlock, leftoversDoc, leftoversOf } from './leftovers'
+import { carriedBlock, carriedOf, LEFTOVERS_ASK_PLAN, LEFTOVERS_ASK_REVIEW, LEFTOVERS_FILE, leftoversBlock, leftoversDoc, leftoversOf, onChanged, parseFixedEarlier, withoutFixed } from './leftovers'
 import { KAIZEN_FILE, kaizenBlock, parseProcess, processLine, trimKaizen } from './kaizen'
 import type { ProcessRole } from './kaizen'
 import { intakeNote, intakePrompt, linesByFile, parseIntake, reviewPlan, ROUTED_MODELS, touchesUi } from './intake'
@@ -1167,7 +1168,7 @@ async function startReviews($: EngineInterface, rid: string) {
       models: plan ? { ...cur.models, code: plan.codeModel, ...(securityModel ? { security: securityModel } : {}) } : route?.deep ? { ...cur.models, code: 'opus' } : cur.models,
       ...(uiExtras.length ? { extras } : {}),
       checkRound: 0,
-      reviews: reviews.map(x => ({ ...x, state: skip(x.role) ? 'skip' : 'run', findings: [], round, agentId: null, understood: undefined, notChecked: undefined })),
+      reviews: reviews.map(x => ({ ...x, state: skip(x.role) ? 'skip' : 'run', findings: [], round, agentId: null, understood: undefined, notChecked: undefined, fixedEarlier: undefined })),
     }
   })
   if (r?.phase === 'review') await spawnReviewers($, rid, r)
@@ -1211,7 +1212,7 @@ async function onReview($: EngineInterface, rid: string, role: Reviewer, agentId
   const verdict = !why ? parseVerdict(answer) : { state: 'fail' as const, findings: [{ severity: 'major' as const, where: '-', text: `The reviewer stopped: ${why}.` }] }
   const missed = why ? [] : [...(!/VERDICT:/i.test(answer) ? ['VERDICT'] : []), ...(!('understood' in verdict && verdict.understood) ? ['UNDERSTOOD'] : []), ...(!('notChecked' in verdict && verdict.notChecked) ? ['NOT CHECKED'] : [])]
   const r = await patch($, rid, cur => {
-    const next = { ...cur, reviews: cur.reviews.map(x => (x.agentId === agentId ? { ...x, state: verdict.state, findings: verdict.findings, understood: 'understood' in verdict ? verdict.understood : undefined, notChecked: 'notChecked' in verdict ? verdict.notChecked : undefined } : x)) }
+    const next = { ...cur, reviews: cur.reviews.map(x => (x.agentId === agentId ? { ...x, state: verdict.state, findings: verdict.findings, understood: 'understood' in verdict ? verdict.understood : undefined, notChecked: 'notChecked' in verdict ? verdict.notChecked : undefined, fixedEarlier: why ? undefined : parseFixedEarlier(answer) } : x)) }
     return missed.length ? bump(next, s => ({ ...s, formatMisses: [...s.formatMisses, `${role} review (round ${cur.round}): no ${missed.join(', ')}`].slice(-12) })) : next
   })
   if (!r || r.phase !== 'review') return
@@ -1481,14 +1482,22 @@ async function readLeftovers($: EngineInterface, r: Run): Promise<string> {
 // What an approved run leaves open, kept in the project itself: a section of LEFTOVERS_FILE, committed on the
 // run's branch so it reaches the default branch with the PR (a list in a PR body is read once and forgotten).
 // Never throws, and never stops the PR: a failure is recorded and said.
-async function keepLeftovers($: EngineInterface, r: Run): Promise<number> {
+async function keepLeftovers($: EngineInterface, r: Run): Promise<{ kept: number; removed: number }> {
   const items = leftoversOf(r)
-  if (!items.length) return 0
+  // Entries a reviewer of this run checked the change fixes go in the same commit (the file doesn't only grow).
+  // Only on a file the change touches: the entries the reviewers were shown, none other.
+  const names = await git($, ['diff', '--name-only', '-z', r.base, 'HEAD'], r.worktree)
+  const touched = names.exitCode === 0 ? names.stdout.split('\0').filter(Boolean) : []
+  const fixed = [...new Set(r.reviews.flatMap(x => x.fixedEarlier ?? []))].filter(p => onChanged(p, touched, [r.worktree, rootOf(r)]))
   const file = `${r.worktree}/${LEFTOVERS_FILE}`
   const before = await $.fs.read(file).then(t => String(t), () => '')
-  const wrote = await $.fs.write(file, leftoversDoc(before, r, new Date(await $.clock.now()).toISOString(), items)).then(() => true, () => false)
+  const pruned = withoutFixed(before, fixed)
+  if (!items.length && !pruned.removed) return { kept: 0, removed: 0 }
+  const text = items.length ? leftoversDoc(pruned.text, r, new Date(await $.clock.now()).toISOString(), items) : pruned.text
+  const wrote = await $.fs.write(file, text).then(() => true, () => false)
   let out = wrote ? await git($, ['add', '--', LEFTOVERS_FILE], r.worktree) : null
-  if (out?.exitCode === 0) out = await git($, ['commit', '-m', `factory: keep the findings this run left open`, '--', LEFTOVERS_FILE], r.worktree)
+  const message = items.length ? 'factory: keep the findings this run left open' : 'factory: delete the open findings this run fixed'
+  if (out?.exitCode === 0) out = await git($, ['commit', '-m', message, '--', LEFTOVERS_FILE], r.worktree)
   const done = out?.exitCode === 0
   // A failed add or commit leaves the worktree as it was, not with the file half kept (review of #274 F3).
   if (wrote && !done) {
@@ -1496,9 +1505,11 @@ async function keepLeftovers($: EngineInterface, r: Run): Promise<number> {
     if (before) await $.fs.write(file, before).catch(() => {})
     else await git($, ['clean', '-fq', '--', LEFTOVERS_FILE], r.worktree)
   }
-  await record($, r.slug, 'left open', done ? `${items.length} item${items.length === 1 ? '' : 's'} kept in ${LEFTOVERS_FILE}, committed on ${r.branch}.` : `Could not keep them in ${LEFTOVERS_FILE}: ${out ? tailOf(`${out.stdout}\n${out.stderr}`, 2) : 'the file could not be written'}.`)
+  const what = [items.length ? `${items.length} item${items.length === 1 ? '' : 's'} kept` : '', pruned.removed ? `${pruned.removed} fixed entr${pruned.removed === 1 ? 'y' : 'ies'} deleted` : ''].filter(Boolean).join(', ')
+  await record($, r.slug, 'left open', done ? `${what} in ${LEFTOVERS_FILE}, committed on ${r.branch}.` : `Could not change ${LEFTOVERS_FILE}: ${out ? tailOf(`${out.stdout}\n${out.stderr}`, 2) : 'the file could not be written'}.`)
+  if (pruned.ambiguous.length) await record($, r.slug, 'left open', `Not deleted, more than one entry at the place: ${pruned.ambiguous.join(', ')}. The person picks which.`)
   if (!done) $.ui.toast(`Factory: the open findings could not be committed to ${LEFTOVERS_FILE}; they are in the PR prompt only.`)
-  return done ? items.length : 0
+  return done ? { kept: items.length, removed: pruned.removed } : { kept: 0, removed: 0 }
 }
 
 // The reviewers' NOT CHECKED lists, kept: a line each in .factory/not-checked.jsonl beside findings.jsonl, and
@@ -1639,9 +1650,12 @@ async function openPr($: EngineInterface, rid: string, reason: string, byApprove
   })
   if (!r || !moved) return
   await keepNotChecked($, r, rootOf(r))
-  const kept = r.kind !== 'review' ? await keepLeftovers($, r) : 0
+  const { kept, removed } = r.kind !== 'review' ? await keepLeftovers($, r) : { kept: 0, removed: 0 }
   await recordStats($, rid)
-  const keptLine = kept ? `\nThe ${kept === 1 ? 'item' : `${kept} items`} under "Not fixed" and "Not verified" are also kept in ${LEFTOVERS_FILE}, committed on ${r.branch}: say so in the PR body.` : ''
+  const keptLine = [
+    kept ? `\nThe ${kept === 1 ? 'item' : `${kept} items`} under "Not fixed" and "Not verified" are also kept in ${LEFTOVERS_FILE}, committed on ${r.branch}: say so in the PR body.` : '',
+    removed ? `\nThe reviewers checked that this change fixes ${removed} entr${removed === 1 ? 'y' : 'ies'} earlier runs left in ${LEFTOVERS_FILE}; the factory deleted ${removed === 1 ? 'it' : 'them'} in a commit on ${r.branch}: say which in the PR body.` : '',
+  ].join('')
   void $.prompt.submit({ text: prPrompt(r, reason, prRepoOf(r, r.remotes?.origin ?? null, r.remotes?.upstream ?? null)) + keptLine }).catch(() => {
     $.ui.toast(`Approved. Open a PR from ${r.branch} yourself; the prompt could not be sent.`)
   })

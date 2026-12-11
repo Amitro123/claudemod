@@ -33,7 +33,7 @@ export type Check = { cmd: string; ok: boolean; tail: string; isMissing?: boolea
 // agentId: the reviewer's agent this round (null until started), so a late answer from an earlier one is ignored.
 // understood: what the reviewer says the change must do, in its own words (a misread spec shows there);
 // notChecked: what it says it did not verify. Both from its answer, absent when it gave none.
-export type Review = { role: Reviewer; state: StepState; findings: Finding[]; tokens: number; round: number; agentId: string | null; understood?: string; notChecked?: string[] }
+export type Review = { role: Reviewer; state: StepState; findings: Finding[]; tokens: number; round: number; agentId: string | null; understood?: string; notChecked?: string[]; fixedEarlier?: string[] }
 // Where the run is: each phase waits on one thing (an agent, the checks, the person).
 // 'ready': the approver said APPROVE; the PR waits for the person's Open PR.
 // 'merging': approved, the branch is synced with the latest base and the checks run again before the PR.
