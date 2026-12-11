@@ -701,9 +701,40 @@ export const prCommands = (run: Run, repo: PrRepo = prRepoOf(run, null, null)) =
 ]
 export const prMergeCommand = (repo: PrRepo = { target: '{owner}/{repo}', head: '' }) => `gh api -X PUT repos/${repo.target}/pulls/<number>/merge -f merge_method=merge`
 
+// The blocker and major findings of a run's last review round that asked for changes: after the last
+// builder round they are what stays open.
+export function openMajors(run: Run): Array<{ role: string; finding: Finding }> {
+  const last = Math.max(0, ...run.reviews.map(r => r.round))
+  return run.reviews.filter(r => r.round === last && r.state === 'changes').flatMap(r => r.findings.filter(f => f.severity !== 'minor').map(finding => ({ role: r.role, finding })))
+}
+
+// A build run whose review rounds don't converge (#259): this round has at least as many blocker or
+// major findings as the one before, on a file that one named too. Fixing them listed has made as many
+// again, which an open-ended change (a detector list with always one more form) does every round.
+// Another builder round would cost as much and end the same way: the person decides instead.
+export function stalledRound(run: Run): { now: number; before: number; files: string[] } | null {
+  // Only the current round's reviews are kept; the round before is what its builder was sent.
+  if (run.kind === 'review' || run.round < 2 || run.sentMajors?.round !== run.round - 1) return null
+  const now = run.reviews.filter(r => r.round === run.round && r.state === 'changes').flatMap(r => r.findings.filter(f => f.severity !== 'minor'))
+  const before = run.sentMajors.findings
+  if (!now.length || !before.length || now.length < before.length) return null
+  // One file however a reviewer wrote it: in backticks or quotes, with a trailing comma, a line,
+  // column or range (- or –), absolute under the run's worktree or relative to it.
+  const tree = run.worktree.replace(/\\/g, '/').replace(/\/+$/, '') + '/'
+  const fileOf = (f: Finding) => {
+    const w = f.where.trim().replace(/^[`'"]+|[`'".,;:]+$/g, '').replace(/(?::\d+)+(?:[-–]\d+)?$/, '').replace(/\\/g, '/')
+    return w.startsWith(tree) ? w.slice(tree.length) : w.replace(/^\.\//, '')
+  }
+  const earlier = new Set(before.map(fileOf).filter(w => w && w !== '-'))
+  const files = [...new Set(now.map(fileOf).filter(w => earlier.has(w)))]
+  return files.length ? { now: now.length, before: before.length, files } : null
+}
+
 export function prPrompt(run: Run, reason: string, repo: PrRepo = prRepoOf(run, null, null)): string {
   const cmds = prCommands(run, repo)
   const minor = run.reviews.flatMap(r => r.findings.filter(f => f.severity === 'minor').map(f => `- ${r.role}: ${f.where} ${f.text}`))
+  // The last round's blocker and major findings went to no builder: the person must see them, not only status (#259).
+  const unresolved = openMajors(run).map(({ role, finding: f }) => `- ${role} [${f.severity}]: ${f.where} ${f.text}`)
   const unverified = run.reviews.flatMap(r => (r.notChecked ?? []).map(t => `- ${r.role}: ${t}`))
   const noPush = forbidsPush(run.feature)
   return [
@@ -724,6 +755,7 @@ export function prPrompt(run: Run, reason: string, repo: PrRepo = prRepoOf(run, 
     'Leave any Claude Code session link (claude.ai/code/session_...) out of the PR body and the commits: a public repository publishes it.',
     ...(run.builderTests ? [`The builder's own test run: ${run.builderTests.text}.`] : []),
     ...(run.intake ? [`Say the intake's judgment: risk ${run.intake.risk}${run.intake.surfaces.length ? `, surfaces ${run.intake.surfaces.join(', ')}` : ''}${run.intake.scope ? `; scope: ${run.intake.scope}` : ''}.`] : []),
+    ...(unresolved.length ? [`List these ${unresolved.length === 1 ? 'blocker or major finding' : 'blocker and major findings'}, which no builder round fixed, first under "Not fixed", marked as such:`, ...unresolved] : []),
     ...(minor.length ? ['List these minor findings under "Not fixed":', ...minor] : []),
     ...(unverified.length ? ['List what the reviewers said they did not check under "Not verified":', ...unverified] : []),
     ...(run.followupId ? [`Once the PR is open, call mcp__followups__done with id "${run.followupId}" and the PR's link as the note: the run came from that to-do item.`] : []),
