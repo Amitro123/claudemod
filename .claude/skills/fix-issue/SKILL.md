@@ -77,6 +77,8 @@ with the same defect. One PR for the related fixes; a finding in another compone
 
 ## Gotchas
 
+- `clean_checkout.py` reports exactly main's test count → it checks out HEAD, and the fix isn't committed yet →
+  commit first, then run it (#262: 366, main's count, before the commit; 376 after).
 - `gh api` POST prints `unexpected end of JSON input` → GitHub answered 500 with an empty body → list the
   comments before retrying, so a comment that did land is not posted twice.
 - A `sed -i 'NNs/…/…/'` edit changes nothing → the line number moved → match on the text, not the line.
