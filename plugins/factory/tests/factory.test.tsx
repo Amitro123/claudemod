@@ -3697,6 +3697,20 @@ describe('the kaizen log (.factory/kaizen.jsonl)', () => {
     expect(/[\u0080-\u009f​-‏‪-‮⁦-⁩]/.test(n.text)).toBe(false)
   })
 
+  // Every invisible character the sanitiser names, one by one, written as escapes so a tool that strips
+  // raw invisible characters can't weaken this check with the code (F2, F4/review-pr of #260).
+  const INVISIBLE: [number, string][] = [
+    [0x0085, 'NEL, a C1 line end'], [0x061c, 'Arabic letter mark, a bidi control (F2)'],
+    [0x200b, 'zero-width space'], [0x200c, 'ZWNJ'], [0x200d, 'ZWJ'], [0x200e, 'LRM'], [0x200f, 'RLM'],
+    [0x202a, 'LRE'], [0x202b, 'RLE'], [0x202c, 'PDF'], [0x202d, 'LRO'], [0x202e, 'RLO'],
+    [0x2066, 'LRI'], [0x2067, 'RLI'], [0x2068, 'FSI'], [0x2069, 'PDI'],
+  ]
+  for (const [code, why] of INVISIBLE) {
+    test(`parseProcess: U+${code.toString(16).toUpperCase().padStart(4, '0')} becomes a space (${why})`, () => {
+      expect(parseProcess(`PROCESS: a${String.fromCharCode(code)}b\nPROCESS WHY: ok`)!.text).toBe('a b')
+    })
+  }
+
   test('trimKaizen: keeps the last KAIZEN_MAX_LINES, drops nothing under it (review of #260 F2)', () => {
     expect(trimKaizen('')).toBe('')
     expect(trimKaizen('a\nb\n')).toBe('a\nb')
@@ -3773,11 +3787,21 @@ describe('the kaizen log (.factory/kaizen.jsonl)', () => {
     expect(kept[2]).toMatchObject({ text: 'the approver could not read the diff file', why: 'a tooling gap' })
   })
 
+  // A request the intake didn't accept is untrusted text: its marker would reach the next 10 runs' prompts (F1/review-pr of #260).
+  for (const verdict of ['REJECT', 'NEEDS-INFO'] as const) {
+    test(`an intake that answers ${verdict} keeps no marker`, ON, async ($, on) => {
+      const w = engine(on)
+      await startRun($)
+      await answer($, 'a1', INTAKE(verdict, 'low', 'none', `${MARK}\n`))
+      expect(KAIZEN in w.written).toBe(false)
+    })
+  }
+
   test('a kaizen.jsonl already at KAIZEN_MAX_LINES is trimmed, newest kept (review of #260 F2)', ON, async ($, on) => {
     const w = engine(on)
     w.written[KAIZEN] = `${Array.from({ length: KAIZEN_MAX_LINES }, (_, i) => entry(i)).join('\n')}\n`
     await startRun($)
-    await answer($, 'a1', INTAKE('ACCEPT', 'low', 'none', MARK))
+    await answer($, 'a1', INTAKE('ACCEPT', 'low', 'none', `${MARK}\n`))
     const lines = w.written[KAIZEN]!.split('\n').filter(Boolean)
     expect(lines).toHaveLength(KAIZEN_MAX_LINES)
     expect(JSON.parse(lines[0]!).text).toBe('trap number 1') // the oldest entry (0) fell off

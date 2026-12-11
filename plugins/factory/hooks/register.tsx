@@ -1735,7 +1735,10 @@ async function onAgentDone($: EngineInterface, rid: string, agentId: string, ans
   // A process failure the intake, the builder or the approver named, in that role's own phase (a stale
   // agent's answer isn't kept). It changes nothing about the run's flow.
   const phaseOf: Partial<Record<Role, Phase>> = { intake: 'intake', builder: 'build', approver: 'approve' }
-  if (phaseOf[role] && r.phase === phaseOf[role]) await keepProcess($, r, role as ProcessRole, answer)
+  // An intake's marker only when it accepted: a request it rejected or questioned is untrusted text that
+  // would otherwise reach the next runs' prompts (review-pr of #260, F1).
+  const keeps = role !== 'intake' || parseIntake(answer)?.verdict === 'ACCEPT'
+  if (phaseOf[role] && r.phase === phaseOf[role] && keeps) await keepProcess($, r, role as ProcessRole, answer)
   if (role === 'intake') return r.phase === 'intake' ? onIntake($, rid, answer, why) : undefined
   if (role === 'spec') return r.phase === 'spec' ? onSpec($, rid, answer, why) : undefined
   if (role === 'builder') {

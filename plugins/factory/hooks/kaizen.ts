@@ -29,10 +29,11 @@ export function trimKaizen(text: string, max = KAIZEN_MAX_LINES): string {
 const FIELD_CAP = 300
 const BLOCK_CAP = 4000
 
-// One line: control characters (C0/DEL and C1), zero-width and bidi override/isolate characters, and runs
+// One line: control characters (C0/DEL and C1), zero-width and bidi marks, overrides and isolates (written as
+// escapes, so an editor that strips invisible characters can't weaken this unseen), and runs
 // of whitespace become one space, trimmed, capped. C1 (review of #260 F1) is not whitespace to JS's \s, so
 // without this a NEL or an RLO would survive into a quoted entry as something that reads like a new line.
-const oneLine = (t: string) => t.replace(/[\u0000-\u001f\u007f-\u009f​-‏‪-‮⁦-⁩]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, FIELD_CAP)
+const oneLine = (t: string) => t.replace(/[\u0000-\u001f\u007f-\u009f\u061c\u200b-\u200f\u202a-\u202e\u2066-\u2069]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, FIELD_CAP)
 const usable = (t: string) => !!t && !isNone(t) && !/^<.*>$/.test(t)
 
 // The last usable value of the key: `PROCESS:` never matches `PROCESS WHY:` (the key is followed

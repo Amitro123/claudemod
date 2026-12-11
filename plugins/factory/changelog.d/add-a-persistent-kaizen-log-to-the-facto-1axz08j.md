@@ -4,3 +4,6 @@
   quote; both are stripped now. `.factory/kaizen.jsonl` also grew without bound — every intake and spec-writer
   spawn reparsed the whole file even though only the last 10 entries are ever shown; a write now trims it to
   the last `KAIZEN_MAX_LINES` (200).
+- Fixed (review-pr of this PR): the intake's `PROCESS:` marker is kept only when it accepts the request, so text
+  from a rejected or questioned request no longer reaches the next runs' prompts; U+061C (Arabic letter mark) is
+  now stripped with the other bidi controls, and the sanitiser's invisible ranges are written as escapes.
