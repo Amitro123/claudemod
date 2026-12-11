@@ -21,7 +21,8 @@ Claude Code caches an installed plugin per version: users stay on their copy unt
 ## Procedure
 
 1. **Collate**: `python3 tools/fragments.py collate`. It moves each PR's `changelog.d/*.md` entries to the top of
-   its plugin's `## Unreleased`, and its `premerge/rows/*.md` row to the end of the eval table, and deletes the
+   its plugin's `## Unreleased`, its `premerge/rows/*.md` row to the end of the eval table and its
+   `docs/open-items.d/*.md` items, numbered, to their sections of `docs/open-items.md`, and deletes the
    fragments (CLAUDE.md, "A file per PR"). Classify after it: before it, Unreleased lacks the merged PRs' entries.
 2. **Classify** each changed plugin's `## Unreleased` entries by their first word: `Removed (breaking)` or a breaking
    change to a command is a minor step under 1.0 (0.9.0 -> 0.10.0); `Added` or `Changed` a minor step; `Fixed` only

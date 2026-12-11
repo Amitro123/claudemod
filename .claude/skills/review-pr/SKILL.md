@@ -25,7 +25,7 @@ when_to_use: "The user asks for a review of a PR before it merges: 'תבדוק �
 4. **Check each finding against the code** before acting: reproduce it with a probe (fake values), or show from
    the code that it doesn't hold. A finding the skeptic refuted is left, unless the code says otherwise.
 5. **Fix** what stands, as fix-issue's steps 4-6 do: a row that fails before and passes after, the suites by their
-   own exit code. A finding that predates the PR and is out of its scope goes to `docs/open-items.md`, not into the PR.
+   own exit code. A finding that predates the PR and is out of its scope goes to `docs/open-items.d/<branch>.md` (an open item, numbered at the release), not into the fix.
 6. **Report** `mcp__factory__control` action `findings`, one outcome per id of step 3: `fixed` (the commit and the
    row), `not-a-bug` (why: the code, a test, a design choice), `wont-fix` (where it is tracked instead). A late copy
    of the notice arriving after this is already handled: say so in one line, change nothing.
