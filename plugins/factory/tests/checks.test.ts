@@ -88,12 +88,32 @@ describe('detectChecks: generic and failure-proof', () => {
     ['a spec command under a root pytest', { 'pytest.ini': '', 'tools/test_a.py': '' }, { spec: AC('python -m pytest -q tools') }, ['python -m pytest -q'], 'the root covers every folder'],
     ["the project's own checks.json", { '.factory/checks.json': JSON.stringify(['python -m pytest -q plugins', 'python -m pytest -q plugins/inspector']), 'plugins/inspector/tests/test_b.py': '' }, {}, ['python -m pytest -q plugins', 'python -m pytest -q plugins/inspector'], "the project's choice is not second-guessed"],
     ['the checks option', { 'plugins/inspector/tests/test_b.py': '' }, { explicit: 'python -m pytest -q plugins; python -m pytest -q plugins/inspector' }, ['python -m pytest -q plugins', 'python -m pytest -q plugins/inspector'], "the person's choice is not second-guessed"],
+    // review-pr of #262: dropped only when the ancestor's run provably collects the same tests (F1, F3).
+    ['a spec folder under a root pytest.ini with testpaths', { 'pytest.ini': '[pytest]\ntestpaths = tests', 'tests/test_a.py': '', 'plugins/x/test_x.py': '' }, { spec: AC('python -m pytest -q plugins/x') }, ['python -m pytest -q', 'python -m pytest -q tests', 'python -m pytest -q plugins/x'], 'F1: the root run collects tests only; plugins/x would never run'],
+    ['a root pyproject with norecursedirs', { 'pyproject.toml': '[tool.pytest.ini_options]\nnorecursedirs = ["tools"]', 'tools/test_a.py': '' }, {}, ['python -m pytest -q', 'python -m pytest -q tools'], 'F1: the root run skips tools'],
+    ['an ancestor whose own pytest.ini has --ignore', { 'plugins/pytest.ini': '[pytest]\naddopts = --ignore=plugins/inspector', 'plugins/test_p.py': '', 'plugins/inspector/tests/test_b.py': '' }, { touched: ['plugins/inspector/x.py'] }, ['python -m pytest -q plugins', 'python -m pytest -q plugins/inspector'], "F1: the ancestor's run leaves the folder out"],
+    ['a conftest.py on the way with collect_ignore', { 'plugins/conftest.py': 'collect_ignore = ["inspector"]', 'plugins/retro/tests/test_c.py': '', 'plugins/inspector/tests/test_b.py': '' }, { spec: AC('python -m pytest -q plugins/inspector/tests') }, ['python -m pytest -q plugins', 'python -m pytest -q plugins/inspector/tests'], "F1: the conftest form of the same"],
+    ['a conftest.py on the way that narrows nothing', { 'plugins/conftest.py': 'import os', 'plugins/retro/tests/test_c.py': '', 'plugins/inspector/tests/test_b.py': '' }, { spec: AC('python -m pytest -q plugins/inspector/tests') }, ['python -m pytest -q plugins'], 'the control: a conftest alone keeps nothing'],
+    ['a pytest.ini in a folder between the two', { 'a/test_top.py': '', 'a/b/pytest.ini': '[pytest]\npython_files = check_*.py', 'a/b/c/check_x.py': '' }, { spec: AC('python -m pytest -q a/b/c') }, ['python -m pytest -q a', 'python -m pytest -q a/b/c'], "F3: a/b/c's run uses a/b's config, a's run its own"],
+    ['a chain a, a/b, a/b/c', { 'a/test_a.py': '', 'a/b/test_b.py': '', 'a/b/c/test_c.py': '' }, { touched: ['a/b/c/x.py'] }, ['python -m pytest -q a'], 'F5: the middle one goes too; the top one, which collects all, stays'],
+    ['python3, ./ and a trailing slash', { 'plugins/inspector/tests/test_b.py': '' }, { spec: AC('python3 -m pytest -q ./plugins/inspector/') }, ['python -m pytest -q plugins'], 'F5: the same folder written another way'],
+    ['a non-pytest check beside them', { 'package.json': '{"scripts":{"test":"vitest"}}', 'plugins/inspector/tests/test_b.py': '' }, { touched: ['plugins/inspector/x.py'] }, ['npm test', 'python -m pytest -q plugins'], 'F5: only a pytest of a folder is ever dropped'],
+    ['a spec folder deeper than the scan', { 'plugins/t/test_t.py': '', 'plugins/a/b/c/d/test_x.py': '' }, { spec: AC('python -m pytest -q plugins/a/b/c/d') }, ['python -m pytest -q plugins', 'python -m pytest -q plugins/a/b/c/d'], 'F5: its folders were not listed, so their configs are unknown'],
+    ["a spec folder under checks.json's pytest", { '.factory/checks.json': JSON.stringify(['python -m pytest -q plugins']), 'plugins/inspector/tests/test_b.py': '' }, { spec: AC('python -m pytest -q plugins/inspector/tests') }, ['python -m pytest -q plugins'], "F2: checks.json's pytest covers, though it is never dropped"],
   ]
   for (const [name, files, opts, want, why] of COVERED) {
     test(`a pytest covered by an ancestor's runs once: ${name} (${why})`, async () => {
       expect(argvs(await run(files, opts))).toEqual(want)
     })
   }
+
+  test('a pytest covered by an ancestor: a pyproject that could not be read keeps it (F5/review-pr of #262)', async () => {
+    const files = { 'plugins/inspector/pyproject.toml': '[project]', 'plugins/inspector/tests/test_b.py': '' }
+    const io = repo(files)
+    const unread = { ...io, read: async (p: string) => (p.endsWith('plugins/inspector/pyproject.toml') ? null : io.read(p)) }
+    expect(argvs(await run(files, { touched: ['plugins/inspector/x.py'] }, unread))).toEqual(['python -m pytest -q plugins/inspector', 'python -m pytest -q plugins'])
+    expect(argvs(await run(files, { touched: ['plugins/inspector/x.py'] }))).toEqual(['python -m pytest -q plugins'])
+  })
 
   test('a node repo: test, lint, typecheck, build scripts; the npm placeholder is not a test', async () => {
     const r = await run({ 'package.json': JSON.stringify({ scripts: { test: 'vitest', lint: 'eslint .', typecheck: 'tsc', build: 'tsc -b' } }) })
