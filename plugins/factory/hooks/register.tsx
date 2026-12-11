@@ -96,6 +96,7 @@ import {
   openMajors,
   stalledRound,
 } from './flow'
+import { carriedBlock, carriedOf, LEFTOVERS_ASK_PLAN, LEFTOVERS_ASK_REVIEW, LEFTOVERS_FILE, leftoversBlock, leftoversDoc, leftoversOf } from './leftovers'
 import { KAIZEN_FILE, kaizenBlock, parseProcess, processLine, trimKaizen } from './kaizen'
 import type { ProcessRole } from './kaizen'
 import { intakeNote, intakePrompt, linesByFile, parseIntake, reviewPlan, ROUTED_MODELS, touchesUi } from './intake'
@@ -326,6 +327,8 @@ async function spawnRole($: EngineInterface, rid: string, role: Role, prompt: st
   if (role === 'intake' || role === 'spec') {
     const block = kaizenBlock(await $.fs.read(`${rootOf(r)}/${KAIZEN_FILE}`).then(t => String(t), () => ''))
     if (block) prompt = `${prompt}\n\n${block}`
+    const open = leftoversBlock(await readLeftovers($, r), LEFTOVERS_ASK_PLAN)
+    if (open) prompt = `${prompt}\n\n${open}`
   }
   const skills = skillsOf(role)
   if (skills.length) prompt = `${skillsLine(skills)}\n\n${prompt}`
@@ -1192,8 +1195,12 @@ async function spawnReviewers($: EngineInterface, rid: string, r: Run) {
     const file = `${r.record}/diff-round-${r.round}.patch`
     if (await $.fs.write(file, diff.stdout).then(() => true, () => false)) r = (await patch($, rid, cur => ({ ...cur, diffFile: file }))) ?? r
   }
+  // What earlier rounds sent the builder, and what earlier runs left open on these files: checked again.
+  const names = await git($, ['diff', '--name-only', '-z', ...spanOf(r)], r.worktree)
+  const open = names.exitCode === 0 ? leftoversBlock(await readLeftovers($, r), LEFTOVERS_ASK_REVIEW, names.stdout.split('\0').filter(Boolean)) : ''
+  const memory = [...carriedBlock(r), ...(open ? ['', open] : [])].join('\n')
   for (const x of r.reviews.filter(v => v.round === r.round && v.state === 'run' && !v.agentId)) {
-    const prompt = reviewPrompt(r, x.role, stat.exitCode === 0 ? stat.stdout.trim() : '')
+    const prompt = [reviewPrompt(r, x.role, stat.exitCode === 0 ? stat.stdout.trim() : ''), memory].filter(Boolean).join('\n\n')
     const extra = r.extras?.find(e => e.name === x.role)
     const ok = isExtra(x.role) ? await spawnRole($, rid, 'extra', prompt, { review: x.role, agentType: extra?.agent ?? '', model: extra?.model ?? '' }) : await spawnRole($, rid, x.role as Role, prompt)
     if (!ok) return
@@ -1287,7 +1294,7 @@ async function buildAgainUnlessStalled($: EngineInterface, rid: string, changes:
   const stall = r ? stalledRound(r) : null
   if (!r || !stall) {
     const findings = openFindings(changes)
-    if (r) await patch($, rid, cur => ({ ...cur, sentMajors: { round: cur.round, findings: findings.filter(f => f.severity !== 'minor') } }))
+    if (r) await patch($, rid, cur => ({ ...cur, sentMajors: { round: cur.round, findings: findings.filter(f => f.severity !== 'minor') }, carried: { round: cur.round, findings: carriedOf(changes) } }))
     return startBuild($, rid, findings, [])
   }
   const files = stall.files.map(shownPath).join(', ')
@@ -1462,6 +1469,29 @@ async function reportOutcomes($: EngineInterface, rid: string, raw: unknown): Pr
   return `Recorded ${by.size} outcome${by.size === 1 ? '' : 's'}. ${outcomesLine(after.ledger)}${open.length ? ` Still to report: ${open.join(', ')}.` : ''}`
 }
 
+// The file of findings earlier runs left open: the run's worktree has the base's copy; the checkout, the person's.
+async function readLeftovers($: EngineInterface, r: Run): Promise<string> {
+  const read = (dir: string) => $.fs.read(`${dir}/${LEFTOVERS_FILE}`).then(t => String(t), () => '')
+  return (await read(r.worktree)) || (await read(rootOf(r)))
+}
+
+// What an approved run leaves open, kept in the project itself: a section of LEFTOVERS_FILE, committed on the
+// run's branch so it reaches the default branch with the PR (a list in a PR body is read once and forgotten).
+// Never throws, and never stops the PR: a failure is recorded and said.
+async function keepLeftovers($: EngineInterface, r: Run): Promise<number> {
+  const items = leftoversOf(r)
+  if (!items.length) return 0
+  const file = `${r.worktree}/${LEFTOVERS_FILE}`
+  const before = await $.fs.read(file).then(t => String(t), () => '')
+  const wrote = await $.fs.write(file, leftoversDoc(before, r, new Date(await $.clock.now()).toISOString(), items)).then(() => true, () => false)
+  let out = wrote ? await git($, ['add', '--', LEFTOVERS_FILE], r.worktree) : null
+  if (out?.exitCode === 0) out = await git($, ['commit', '-m', `factory: keep the findings this run left open`, '--', LEFTOVERS_FILE], r.worktree)
+  const done = out?.exitCode === 0
+  await record($, r.slug, 'left open', done ? `${items.length} item${items.length === 1 ? '' : 's'} kept in ${LEFTOVERS_FILE}, committed on ${r.branch}.` : `Could not keep them in ${LEFTOVERS_FILE}: ${out ? tailOf(`${out.stdout}\n${out.stderr}`, 2) : 'the file could not be written'}.`)
+  if (!done) $.ui.toast(`Factory: the open findings could not be committed to ${LEFTOVERS_FILE}; they are in the PR prompt only.`)
+  return done ? items.length : 0
+}
+
 // The reviewers' NOT CHECKED lists, kept: a line each in .factory/not-checked.jsonl beside findings.jsonl, and
 // with the notChecked option on 'issue', one issue that lists them (labeled factory-followup, which the queue
 // doesn't take). Never throws: keeping them is worth less than finishing the run.
@@ -1600,8 +1630,10 @@ async function openPr($: EngineInterface, rid: string, reason: string, byApprove
   })
   if (!r || !moved) return
   await keepNotChecked($, r, rootOf(r))
+  const kept = r.kind !== 'review' ? await keepLeftovers($, r) : 0
   await recordStats($, rid)
-  void $.prompt.submit({ text: prPrompt(r, reason, prRepoOf(r, r.remotes?.origin ?? null, r.remotes?.upstream ?? null)) }).catch(() => {
+  const keptLine = kept ? `\nThe ${kept === 1 ? 'item' : `${kept} items`} under "Not fixed" and "Not verified" are also kept in ${LEFTOVERS_FILE}, committed on ${r.branch}: say so in the PR body.` : ''
+  void $.prompt.submit({ text: prPrompt(r, reason, prRepoOf(r, r.remotes?.origin ?? null, r.remotes?.upstream ?? null)) + keptLine }).catch(() => {
     $.ui.toast(`Approved. Open a PR from ${r.branch} yourself; the prompt could not be sent.`)
   })
   if (r.issue) {
@@ -1911,7 +1943,11 @@ async function reworkNow($: EngineInterface, rid: string, said: string): Promise
   if (r.steps.builder.state === 'wait') return 'Nothing is built yet: /factory retry runs the step that stopped.'
   void serial($, rid, async () => {
     // The person changed what is asked: the next round is not compared with the rounds before it (#259).
-    await patch($, rid, cur => ({ ...cur, sentMajors: undefined }))
+    // What this round found stays open, though no builder is sent it: the next round's reviewers check it again.
+    await patch($, rid, cur => {
+      const now = carriedOf(cur.reviews.filter(x => x.round === cur.round))
+      return { ...cur, sentMajors: undefined, carried: now.length ? { round: cur.round, findings: now } : cur.carried }
+    })
     await startBuild($, rid, [], [], said)
   })
   return `Sent back to the builder: ${said}`
