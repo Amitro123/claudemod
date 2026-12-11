@@ -1197,7 +1197,7 @@ async function spawnReviewers($: EngineInterface, rid: string, r: Run) {
   }
   // What earlier rounds sent the builder, and what earlier runs left open on these files: checked again.
   const names = await git($, ['diff', '--name-only', '-z', ...spanOf(r)], r.worktree)
-  const open = names.exitCode === 0 ? leftoversBlock(await readLeftovers($, r), LEFTOVERS_ASK_REVIEW, names.stdout.split('\0').filter(Boolean)) : ''
+  const open = names.exitCode === 0 ? leftoversBlock(await readLeftovers($, r), LEFTOVERS_ASK_REVIEW, names.stdout.split('\0').filter(Boolean), [r.worktree, ...(r.kind === 'review' ? [] : [rootOf(r)])]) : ''
   const memory = [...carriedBlock(r), ...(open ? ['', open] : [])].join('\n')
   for (const x of r.reviews.filter(v => v.round === r.round && v.state === 'run' && !v.agentId)) {
     const prompt = [reviewPrompt(r, x.role, stat.exitCode === 0 ? stat.stdout.trim() : ''), memory].filter(Boolean).join('\n\n')
@@ -1469,10 +1469,13 @@ async function reportOutcomes($: EngineInterface, rid: string, raw: unknown): Pr
   return `Recorded ${by.size} outcome${by.size === 1 ? '' : 's'}. ${outcomesLine(after.ledger)}${open.length ? ` Still to report: ${open.join(', ')}.` : ''}`
 }
 
-// The file of findings earlier runs left open: the run's worktree has the base's copy; the checkout, the person's.
+// The file of findings earlier runs left open, as the run's base has it.
+// Read from the base commit, never the working tree: what the change under review (a PR in a review run, the
+// builder's edits in a build) wrote into the file must not reach the reviewers as earlier runs' words (review of
+// #274 F2).
 async function readLeftovers($: EngineInterface, r: Run): Promise<string> {
-  const read = (dir: string) => $.fs.read(`${dir}/${LEFTOVERS_FILE}`).then(t => String(t), () => '')
-  return (await read(r.worktree)) || (await read(rootOf(r)))
+  const out = await git($, ['show', `${r.base}:${LEFTOVERS_FILE}`], r.worktree)
+  return out.exitCode === 0 ? out.stdout : ''
 }
 
 // What an approved run leaves open, kept in the project itself: a section of LEFTOVERS_FILE, committed on the
@@ -1487,6 +1490,12 @@ async function keepLeftovers($: EngineInterface, r: Run): Promise<number> {
   let out = wrote ? await git($, ['add', '--', LEFTOVERS_FILE], r.worktree) : null
   if (out?.exitCode === 0) out = await git($, ['commit', '-m', `factory: keep the findings this run left open`, '--', LEFTOVERS_FILE], r.worktree)
   const done = out?.exitCode === 0
+  // A failed add or commit leaves the worktree as it was, not with the file half kept (review of #274 F3).
+  if (wrote && !done) {
+    await git($, ['reset', '-q', '--', LEFTOVERS_FILE], r.worktree)
+    if (before) await $.fs.write(file, before).catch(() => {})
+    else await git($, ['clean', '-fq', '--', LEFTOVERS_FILE], r.worktree)
+  }
   await record($, r.slug, 'left open', done ? `${items.length} item${items.length === 1 ? '' : 's'} kept in ${LEFTOVERS_FILE}, committed on ${r.branch}.` : `Could not keep them in ${LEFTOVERS_FILE}: ${out ? tailOf(`${out.stdout}\n${out.stderr}`, 2) : 'the file could not be written'}.`)
   if (!done) $.ui.toast(`Factory: the open findings could not be committed to ${LEFTOVERS_FILE}; they are in the PR prompt only.`)
   return done ? items.length : 0

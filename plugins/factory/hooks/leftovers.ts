@@ -60,9 +60,9 @@ export const LEFTOVERS_HEAD = [
 export function leftoversDoc(before: string, run: Run, at: string, items: Leftover[]): string {
   const head = before.trim() ? before.replace(/\s+$/, '') : LEFTOVERS_HEAD
   const section = [
-    `## ${at.slice(0, 10)} · ${oneLine(titleOf(run.feature, 80))} (\`${oneLine(run.branch)}\`)`,
+    `## ${at.slice(0, 10)} · ${noMention(oneLine(titleOf(run.feature, 80)))} (\`${oneLine(run.branch)}\`)`,
     '',
-    ...items.map(x => `- **${x.severity}** · ${oneLine(x.role)}${x.where ? ` · \`${oneLine(x.where)}\`` : ''} · ${noMention(oneLine(x.text))}`),
+    ...items.map(x => `- **${x.severity}** · ${noMention(oneLine(x.role))}${x.where ? ` · \`${oneLine(x.where)}\`` : ''} · ${noMention(oneLine(x.text))}`),
   ].join('\n')
   return `${head}\n\n${section}\n`
 }
@@ -71,9 +71,11 @@ export const LEFTOVERS_HEADER = `Findings earlier factory runs in this repositor
 
 // The file's entries as a block for a prompt, or ''. Read again from scratch: the file is in the person's
 // repository and anything may have edited it. `changed`: only the entries on one of these files (a reviewer's
-// view); without it, all. The newest are kept when the block is over its cap.
-export function leftoversBlock(text: string, ask: string, changed?: string[]): string {
+// view); without it, all. `roots`: the folders an absolute place is made relative to. The newest are kept when
+// the block is over its cap, counted from the newest, so a long file costs one pass (review of #274 F1).
+export function leftoversBlock(text: string, ask: string, changed?: string[], roots: string[] = []): string {
   let section = ''
+  const under = roots.map(r => r.replace(/\\/g, '/').replace(/\/+$/, '') + '/')
   const entries = text.split('\n').flatMap(raw => {
     if (/^##\s/.test(raw)) {
       section = oneLine(raw.replace(/^##\s+/, ''))
@@ -84,13 +86,23 @@ export function leftoversBlock(text: string, ask: string, changed?: string[]): s
     const body = oneLine(m[1]!.replace(/\*\*/g, ''))
     if (!body) return []
     if (changed) {
-      const place = /'([^']+)'/.exec(body)?.[1]?.replace(/\\/g, '/').replace(/(?::L?\d+.*|#L\d+.*)$/, '')
-      if (!place || !changed.some(c => place === c || place.endsWith(`/${c}`))) return []
+      // The place is the code span the file writes it in (a backtick can't be inside one: oneLine made it a quote).
+      let place = /`([^`]+)`/.exec(m[1]!)?.[1]?.trim().replace(/\\/g, '/').replace(/(?::L?\d+.*|#L\d+.*)$/, '') ?? ''
+      const root = under.find(u => place.startsWith(u))
+      if (root) place = place.slice(root.length)
+      // A relative place matches its own file only; an absolute one from another machine, by its ending.
+      const absolute = /^(?:\/|[A-Za-z]:\/)/.test(place)
+      if (!place || !changed.some(c => place === c || (absolute && place.endsWith(`/${c}`)))) return []
     }
     return [`> ${section ? `${section}: ` : ''}${body}`]
   })
-  const shown = [...entries]
-  while (shown.length && [LEFTOVERS_HEADER, ask, ...shown].join('\n').length > BLOCK_CAP) shown.shift()
+  const shown: string[] = []
+  let size = LEFTOVERS_HEADER.length + 1 + ask.length
+  for (let i = entries.length - 1; i >= 0; i--) {
+    size += entries[i]!.length + 1
+    if (size > BLOCK_CAP) break
+    shown.unshift(entries[i]!)
+  }
   return shown.length ? [LEFTOVERS_HEADER, ask, ...shown].join('\n') : ''
 }
 
