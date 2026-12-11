@@ -97,7 +97,7 @@ import {
 import { intakeNote, intakePrompt, linesByFile, parseIntake, reviewPlan, ROUTED_MODELS, touchesUi } from './intake'
 import { acceptComment, answeredSince, askComment, escalateComment, issueFeature, issueFile, LABEL, NEEDS_HUMAN_LABEL, NEEDS_INFO_LABEL, parseQueue, parseRestIssue, parseRestIssueList, queueLines, queueText, refusal, rejectComment } from './issues'
 import type { Issue, Queue, QueueState } from './issues'
-import { addUsage, costOf, DEFAULT_CONFIG, escalationHits, parseConfig, protectedHits, usd } from './config'
+import { addUsage, costOf, DEFAULT_CONFIG, escalationHits, parseConfig, protectedHits, shownPath, usd } from './config'
 import type { FactoryConfig } from './config'
 import { applyRulings, changedOf, diffLines, disputable, forbiddenCommand, forbiddenInReview, forbiddenTool, routeReview } from './route'
 import { FACTORY_START_TOOL, factoryArgs, type GoalTask, parseFactoryArgs, parsePlanApprovedArgs, parsePlanOutcome, parsePlanResultArgs, toolText } from './texts'
@@ -1303,9 +1303,9 @@ async function onApprover($: EngineInterface, rid: string, answer: string, why: 
       } else {
         const hits = escalationHits(names.stdout, patterns)
         if (hits.length) {
-          const shown = hits.slice(0, 10).map(h => `${h.path} (matches ${h.pattern})`).join(', ')
+          const shown = hits.slice(0, 10).map(h => `${shownPath(h.path)} (matches ${h.pattern})`).join(', ')
           pathSentence = `The change touches paths that always need a person (escalate_paths): ${shown}${hits.length > 10 ? `, and ${hits.length - 10} more` : ''}.`
-          pathRecord = hits.map(h => `${h.path}  ${h.pattern}`).join('\n')
+          pathRecord = hits.map(h => `${shownPath(h.path)}  ${h.pattern}`).join('\n')
         }
       }
     }

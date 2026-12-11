@@ -7,7 +7,7 @@ import { buildPrompt, extrasFrom, ledgerOf, LENSES, outcomesLine, prCommands, pr
 import type { Run } from '../types'
 import { posix } from './support/posix'
 import { linesByFile, parseIntake, reviewPlan, touchesUi } from '../hooks/intake'
-import { costLine, DEFAULT_CONFIG, DEFAULT_ESCALATE_PATHS, escalationHits, globMatch, parseConfig, protectedHits } from '../hooks/config'
+import { costLine, DEFAULT_CONFIG, DEFAULT_ESCALATE_PATHS, escalationHits, globMatch, parseConfig, protectedHits, shownPath } from '../hooks/config'
 import { issueFile, parsePages, parseRestIssue, parseRestIssueList, queueLines, refusal, trustedComments, type Issue } from '../hooks/issues'
 import { envFailure, parseCannotFix } from '../hooks/flow'
 import { parseBuilderTests as builderTestsOf, nextActionsOf, forbidsPush, parseBuilderTests, parseNotChecked, parseUnderstood, summaryOf } from '../hooks/flow'
@@ -3273,6 +3273,11 @@ describe('the intake decides before the spec (intake on)', () => {
     ['.pre-commit-config.yaml', '.pre-commit-config.yaml', 'hooks that run with the repository'],
     ['.yarnrc.yml', '.yarnrc.yml', "yarn's own config (a plugin, a registry)"],
     ['.factory/config.json', '.factory/config.json', "this floor's own control (F1/retro review of #258)"],
+    ['.github/workflows/a\nb.yml', '.github/workflows/*', 'a newline in a name: -z reads it raw, * still crosses it (F1/review-pr of #258)'],
+    ['.github/workflows/a\rb.yml', '.github/workflows/*', 'a carriage return, the other line end'],
+    ['.github/workflows/a\u2028b.yml', '.github/workflows/*', "U+2028, a line end to JavaScript's ."],
+    ['.github/workflows/a\u2029b.yml', '.github/workflows/*', 'U+2029, the same'],
+    ['.github/workflows\n/ci.yml', null, 'a newline in the folder: not .github/workflows, so no match'],
   ]
   for (const [path, pattern, why] of ESCALATION_TABLE) {
     test(`escalationHits with the defaults: ${path} -> ${pattern ?? 'no match'} (${why})`, () => {
@@ -3300,6 +3305,35 @@ describe('the intake decides before the spec (intake on)', () => {
     expect(escalationHits(['M', '.github/workflows/ci.yml', ''].join('\0'), [])).toEqual([])
     expect(escalationHits('', DEFAULT_ESCALATE_PATHS)).toEqual([])
   })
+
+  test('escalate_paths: a leading / is the root, a trailing / is the whole folder (F3/review-pr of #258)', () => {
+    const c = parseConfig('{"escalate_paths":["/package.json","plugins/factory/","/ci/"]}')
+    expect(c.escalatePaths).toEqual(['package.json', 'plugins/factory/*', 'ci/*'])
+    expect(c.warnings).toEqual([])
+    expect(escalationHits(['M', 'plugins/factory/hooks/flow.ts', 'M', 'package.json', ''].join('\0'), c.escalatePaths)).toEqual([
+      { path: 'plugins/factory/hooks/flow.ts', pattern: 'plugins/factory/*' },
+      { path: 'package.json', pattern: 'package.json' },
+    ])
+    // Only slashes is no pattern: a warning, and the defaults stay.
+    expect(parseConfig('{"escalate_paths":["/"]}').escalatePaths).toEqual([...DEFAULT_ESCALATE_PATHS])
+  })
+
+  // A branch's file name goes into a public issue comment: one line, in a code span, no mention (F2, F4/review-pr of #258).
+  const SHOWN_PATH_TABLE: [string, string, string][] = [
+    ['src/a.ts', '`src/a.ts`', 'an ordinary path, in a code span'],
+    ['a\nb.yml', '`a\\nb.yml`', 'a newline is shown escaped, not a new line'],
+    ['a\rb\tc', '`a\\rb\\tc`', 'other control characters too'],
+    ['a\u2028b', '`a\\u2028b`', 'U+2028, a line end to some renderers'],
+    ['notes/@org/team-secret.md', '`notes/@\u200borg/team-secret.md`', 'an @name is not a mention'],
+    ['a`b.md', "`a'b.md`", 'a backtick would close the code span'],
+    ['ספרים/a b.ts', '`ספרים/a b.ts`', 'unicode and a space stay as they are'],
+  ]
+  for (const [path, shown, why] of SHOWN_PATH_TABLE) {
+    test(`shownPath: ${JSON.stringify(path)} (${why})`, () => {
+      expect(shownPath(path)).toBe(shown)
+      expect(shownPath(path)).not.toMatch(/[\r\n\u2028\u2029]/)
+    })
+  }
 
   test('ACCEPT at low risk: intake on opus first, the spec within its scope, opus builds, code alone reviews on haiku', ON as never, async ($: Engine, on: On) => {
     const w = engine(on)
@@ -3429,12 +3463,12 @@ describe('the path floor: a change to escalate_paths always reaches the person',
     const r = runOf(w)
     expect(r.phase).toBe('needs-human')
     expect(r.blocked?.on).toBe('escalate')
-    expect(r.note).toContain('.github/workflows/ci.yml (matches .github/workflows/*)')
+    expect(r.note).toContain('`.github/workflows/ci.yml` (matches .github/workflows/*)')
     expect(r.note).toContain('(fine)')
     expect(r.note).toMatch(/always need a person \(escalate_paths\)/)
     expect(w.sent.some(s => /Push branch/.test(s))).toBe(false)
     expect(w.asked.at(-1)).toMatch(/was escalated by the approver/)
-    expect(pathRecord(w)).toContain('.github/workflows/ci.yml  .github/workflows/*')
+    expect(pathRecord(w)).toContain('`.github/workflows/ci.yml`  .github/workflows/*')
     expect(w.ran).toContain('git diff --name-status -z abc123 HEAD')
   })
 
@@ -3459,7 +3493,7 @@ describe('the path floor: a change to escalate_paths always reaches the person',
     const id = await toApprover($, w)
     await answer($, id, 'DECISION: APPROVE\nREASON: fine')
     expect(runOf(w).phase).toBe('needs-human')
-    expect(runOf(w).note).toContain('plugins/factory/hooks/register.tsx (matches plugins/factory/*)')
+    expect(runOf(w).note).toContain('`plugins/factory/hooks/register.tsx` (matches plugins/factory/*)')
   })
 
   test('escalate_paths [] turns the floor off: a workflow change reaches ready', async ($, on) => {
@@ -3503,7 +3537,7 @@ describe('the path floor: a change to escalate_paths always reaches the person',
     const r = runOf(w)
     expect(r.phase).toBe('needs-human')
     expect(r.note).toContain('no check ran, so nothing was verified by running it')
-    expect(r.note).toContain('.github/workflows/ci.yml (matches .github/workflows/*)')
+    expect(r.note).toContain('`.github/workflows/ci.yml` (matches .github/workflows/*)')
   })
 
   test('more than 10 matched files: the first 10 and how many more', async ($, on) => {
@@ -3512,7 +3546,7 @@ describe('the path floor: a change to escalate_paths always reaches the person',
     const id = await toApprover($, w)
     await answer($, id, 'DECISION: APPROVE\nREASON: fine')
     const note = runOf(w).note
-    expect(note).toContain('w9.yml (matches .github/workflows/*), and 2 more')
+    expect(note).toContain('w9.yml` (matches .github/workflows/*), and 2 more')
     expect(note).not.toContain('w10.yml')
   })
 })
@@ -3672,7 +3706,26 @@ describe('GitHub issues are the queue (intake on)', () => {
     const id = await untilApprover($, w, new Set(['a1', 'a2', 'a3']))
     await answer($, id, 'DECISION: APPROVE\nREASON: fine')
     expect(w.ran).toContain('gh api -X POST repos/{owner}/{repo}/issues/12/labels -f labels[]=factory:needs-human')
-    expect(w.ran.some(c => c.startsWith("gh api -X POST repos/{owner}/{repo}/issues/12/comments -f body=<!-- factory -->\nThe factory's change for this needs a person's decision") && c.includes('.github/workflows/ci.yml (matches .github/workflows/*)'))).toBe(true)
+    expect(w.ran.some(c => c.startsWith("gh api -X POST repos/{owner}/{repo}/issues/12/comments -f body=<!-- factory -->\nThe factory's change for this needs a person's decision") && c.includes('`.github/workflows/ci.yml` (matches .github/workflows/*)'))).toBe(true)
+    expect(JSON.parse(w.written['/repo/.factory/queue.json']!)['12'].state).toBe('needs-human')
+  })
+
+  test('a matched path with a newline or an @name reaches the issue comment escaped, on one line, with no mention (F1, F2/review-pr of #258)', ON as never, async ($: Engine, on: On) => {
+    const w = engine(on, { issues: { 12: issue(12) }, changedFiles: ['A', '.github/workflows/a\nb.yml', 'A', 'notes/@org/team-secret.md', ''].join('\0') })
+    await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true } as never)
+    await command($, 'run 12')
+    await answer($, 'a1', INTAKE('ACCEPT'))
+    await answer($, 'a2', SPEC_ANSWER)
+    await command($, 'plan-approved')
+    await answer($, 'a3', 'built')
+    const id = await untilApprover($, w, new Set(['a1', 'a2', 'a3']))
+    await answer($, id, 'DECISION: APPROVE\nREASON: fine')
+    const comment = w.ran.find(c => c.startsWith('gh api -X POST repos/{owner}/{repo}/issues/12/comments') && c.includes('needs a person'))!
+    expect(comment).toContain('`.github/workflows/a\\nb.yml` (matches .github/workflows/*)')
+    expect(comment).toContain('`notes/@\u200borg/team-secret.md` (matches *secret*)')
+    expect(comment).not.toContain('@org')
+    expect(comment.split('\n')).toHaveLength(2)
+    expect(w.ran).toContain('gh api -X POST repos/{owner}/{repo}/issues/12/labels -f labels[]=factory:needs-human')
     expect(JSON.parse(w.written['/repo/.factory/queue.json']!)['12'].state).toBe('needs-human')
   })
 

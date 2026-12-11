@@ -116,8 +116,10 @@ export function parseConfig(text: string | null): FactoryConfig {
     else warn('protected_paths is not a list of globs')
   }
   // A wrong value never removes the floor: it warns and the defaults stay. Only a well-formed [] turns it off.
+  // git lists paths from the root with no leading /: a leading / is the root, a trailing / the whole folder.
+  const glob = (p: string) => p.trim().replace(/^\.\//, '').replace(/^\/+/, '').replace(/\/+$/, '/*')
   const globs = (v: unknown): string[] | null =>
-    Array.isArray(v) && v.every(p => typeof p === 'string' && p.trim()) ? (v as string[]).map(p => p.trim().replace(/^\.\//, '')) : null
+    Array.isArray(v) && v.every(p => typeof p === 'string' && p.trim().replace(/^[./]+$/, '')) ? (v as string[]).map(glob) : null
   const escalate = raw.escalate_paths ?? raw.escalatePaths
   if (escalate !== undefined) {
     const list = globs(escalate)
@@ -184,11 +186,12 @@ export function protectedHits(nameStatusZ: string, patterns: readonly string[]):
 // ---------- escalation paths ----------
 
 // Case-insensitive; `*` and `?` are wildcards and `**` is the same as `*`. A pattern with a `/` is
-// matched against the whole path (anchored, `*` crossing folders); one without, against each folder
+// matched against the whole path (anchored, `*` crossing folders and any character, a newline too, which
+// git -z prints raw); one without, against each folder
 // and file name, where `*` stays within the name.
 function escalateMatch(path: string, pattern: string): boolean {
   const re = (seg: boolean) =>
-    new RegExp(`^${pattern.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*+/g, seg ? '[^/]*' : '.*').replace(/\?/g, seg ? '[^/]' : '.')}$`, 'i')
+    new RegExp(`^${pattern.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*+/g, seg ? '[^/]*' : '[\\s\\S]*').replace(/\?/g, seg ? '[^/]' : '[\\s\\S]')}$`, 'i')
   if (pattern.includes('/')) return re(false).test(path)
   const one = re(true)
   return path.split('/').some(s => one.test(s))
@@ -218,6 +221,11 @@ export function escalationHits(nameStatusZ: string, patterns: readonly string[])
   }
   return hits
 }
+
+// A branch's file name as shown on a public issue: in a code span, on one line (control characters and
+// U+2028/U+2029 escaped), no backtick to close the span, no @name that would notify anyone.
+export const shownPath = (path: string) =>
+  '`' + JSON.stringify(path).slice(1, -1).replace(/\\"/g, '"').replace(/[\u2028\u2029]/g, c => `\\u${c.charCodeAt(0).toString(16)}`).replace(/`/g, "'").replace(/@(?=[A-Za-z0-9_-])/g, '@\u200b') + '`'
 
 // ---------- cost ----------
 

@@ -4,3 +4,8 @@
   `.yarnrc.yml`; added. `.factory/config.json` itself, the floor's own control, is now also a default escalation
   path, so a repository that chooses to track it can't quietly weaken `escalate_paths` on a branch that still
   gets an APPROVE.
+- Fixed (review-pr of this PR): a pattern with a `/` (`.github/workflows/*`, `plugins/factory/*`) missed a file
+  whose name holds a newline, a carriage return, U+2028 or U+2029, which `git diff -z` prints raw; it matches now.
+  A pattern written `/package.json` or `plugins/factory/` (leading or trailing `/`) matched nothing; a leading `/`
+  is now the root and a trailing `/` the whole folder. A matched file name reaches the issue comment in a code
+  span, escaped onto one line, with no `@name` mention.
