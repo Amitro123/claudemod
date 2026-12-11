@@ -3388,8 +3388,9 @@ describe('inspector lead L2: tool.call guard error path — stoppedAgents read f
 
 // ---------- the intake and the review route by risk (intake on) ----------
 
+// `extra`: lines before the verdict, each ended with a newline here, so none glues onto `INTAKE:`.
 const INTAKE = (verdict: string, risk = 'low', surfaces = 'none', extra = '') =>
-  `Read the README.\n${extra}INTAKE: ${verdict}\nRISK: ${risk}\nSURFACES: ${surfaces}\nSCOPE: a token bucket per client; no admin UI\nREASON: clear and contained\nQUESTIONS:\n- none`
+  `Read the README.\n${extra && !extra.endsWith('\n') ? `${extra}\n` : extra}INTAKE: ${verdict}\nRISK: ${risk}\nSURFACES: ${surfaces}\nSCOPE: a token bucket per client; no admin UI\nREASON: clear and contained\nQUESTIONS:\n- none`
 const ON = { options: { intake: 'on', skeptic: 'off' } }
 
 // Intake a1, spec a2, plan approved, builder a3: the reviewers come next.
@@ -3402,6 +3403,14 @@ async function intakeToReviews($: Engine, intake: string) {
 }
 
 describe('the intake decides before the spec (intake on)', () => {
+  // The helper's `extra` lines come before the verdict: one without a final newline glued onto `INTAKE:`, so the
+  // answer had no verdict and a test passed for another reason than its own (retro of 2026-12-11, R3, on #260).
+  for (const [extra, why] of [['PROCESS: x\nPROCESS WHY: y', 'no final newline'], ['PROCESS: x\n', 'with one'], ['', 'none']] as const) {
+    test(`the INTAKE helper keeps its verdict with extra lines (${why})`, () => {
+      expect(parseIntake(INTAKE('ACCEPT', 'low', 'none', extra))?.verdict).toBe('ACCEPT')
+    })
+  }
+
   test('parseIntake: the markers, the safe readings, and the template echoed', () => {
     expect(parseIntake(INTAKE('ACCEPT', 'low', 'ui'))).toMatchObject({ verdict: 'ACCEPT', risk: 'low', surfaces: ['ui'], scope: 'a token bucket per client; no admin UI', questions: [] })
     expect(parseIntake('**INTAKE:** NEEDS-INFO\nRISK: medium\nSURFACES: ui, security\nQUESTIONS:\n- Per user or per IP?\n- Which routes?')).toMatchObject({ verdict: 'NEEDS-INFO', surfaces: ['ui', 'security'], questions: ['Per user or per IP?', 'Which routes?'] })
