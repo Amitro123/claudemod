@@ -54,6 +54,8 @@ import {
   rootOf,
   resumeState,
   failureShape,
+  envFailure,
+  parseCannotFix,
   recordOf,
   SAVED_RUN,
   tok,
@@ -95,7 +97,7 @@ import {
 import { intakeNote, intakePrompt, linesByFile, parseIntake, reviewPlan, ROUTED_MODELS, touchesUi } from './intake'
 import { acceptComment, answeredSince, askComment, escalateComment, issueFeature, issueFile, LABEL, NEEDS_HUMAN_LABEL, NEEDS_INFO_LABEL, parseQueue, parseRestIssue, parseRestIssueList, queueLines, queueText, refusal, rejectComment } from './issues'
 import type { Issue, Queue, QueueState } from './issues'
-import { addUsage, costOf, DEFAULT_CONFIG, parseConfig, protectedHits, usd } from './config'
+import { addUsage, costOf, DEFAULT_CONFIG, escalationHits, parseConfig, protectedHits, shownPath, usd } from './config'
 import type { FactoryConfig } from './config'
 import { applyRulings, changedOf, diffLines, disputable, forbiddenCommand, forbiddenInReview, forbiddenTool, routeReview } from './route'
 import { FACTORY_START_TOOL, factoryArgs, type GoalTask, parseFactoryArgs, parsePlanApprovedArgs, parsePlanOutcome, parsePlanResultArgs, toolText } from './texts'
@@ -959,6 +961,8 @@ async function runChecks($: EngineInterface, rid: string) {
   const cmds = found.checks
   await patch($, rid, cur => ({ ...cur, note: 'running the checks' }))
   const results: Check[] = []
+  // Each check that ran and failed, with its whole output: what the classification reads.
+  const outs = new Map<string, { argv: string[]; exitCode: number; said: string }>()
   for (const [k, argv] of cmds.entries()) {
     // A Stop meanwhile ends the checks here: the rest don't run for nothing.
     if (!(await stillIn($, rid, 'checks'))) return
@@ -974,6 +978,7 @@ async function runChecks($: EngineInterface, rid: string) {
       results.push({ cmd: argv.join(' '), ok: false, tail: '', isMissing: true, why: out.exitCode === 5 ? 'no tests collected' : 'pytest is not installed' })
       continue
     }
+    if (out.exitCode !== 0 && !out.notStarted && !out.timedOut) outs.set(argv.join(' '), { argv, exitCode: out.exitCode, said })
     results.push({ cmd: argv.join(' '), ok: out.exitCode === 0, tail: out.exitCode === 0 ? '' : tailOf(`${out.stdout}\n${out.stderr}`), ...(out.notStarted ? { isMissing: true } : {}), ...(out.timedOut ? { isTimedOut: true } : {}) })
   }
   // The repository's protected paths: a branch that modified or deleted one fails the checks, and
@@ -1009,23 +1014,68 @@ async function runChecks($: EngineInterface, rid: string) {
   }
   // A review has no builder: failing checks are for the reviewers, and for Claude after them.
   if (!failed.length || after.kind === 'review') return startReviews($, rid)
+  // A failure the builder can't fix here (a package or tool not installed, pytest that couldn't collect, a
+  // plugin with no hooks module), or one the builder said it can't fix and that still fails the same way:
+  // not sent to the builder. The guard in envFailure keeps a failure the branch caused for the builder.
+  const env: Check[] = []
+  const claimed: { check: Check; why: string }[] = []
+  const classifiable = failed.filter(c => c.cmd !== 'protected paths' && outs.has(c.cmd))
+  if (classifiable.length) {
+    const diff = await git($, ['diff', '--name-only', '-z', after.base, 'HEAD'], after.worktree)
+    // Without the branch's changed files the guard can't hold: nothing is classified.
+    if (diff.exitCode === 0) {
+      const changed = diff.stdout.split('\0').filter(Boolean)
+      const ownNames = [...files, ...(await namesIn($, `${after.worktree}/src`))]
+      for (const c of classifiable) {
+        const why = envFailure(outs.get(c.cmd)!, { own: ownNames, changed, worktree: after.worktree })
+        if (why) env.push({ ...c, envWhy: why })
+      }
+    }
+  }
+  for (const c of failed) {
+    if (c.cmd === 'protected paths' || env.some(x => x.cmd === c.cmd)) continue
+    const claim = after.cannotFix?.find(x => x.cmd === c.cmd && x.shape === failureShape(c.tail, [after.worktree]))
+    if (claim) claimed.push({ check: { ...c, envWhy: `the builder says it can't fix it: ${claim.why}` }, why: claim.why })
+  }
+  const dropped = [...env, ...claimed.map(x => x.check)]
+  let checksNow = results
+  let envLine = ''
+  if (dropped.length) {
+    const marks = new Map(dropped.map(c => [c.cmd, c.envWhy!]))
+    checksNow = results.map(c => (marks.has(c.cmd) ? { ...c, envWhy: marks.get(c.cmd) } : c))
+    envLine = `Not sent to the builder, a failure it can't fix here: ${dropped.map(c => `${c.cmd} (${c.envWhy})`).join(', ')}.`
+    await record($, rid, 'checks', envLine)
+    const marked = checksNow
+    const noted = await patch($, rid, cur => ({ ...bump(cur, st => ({ ...st, envFailed: [...new Set([...(st.envFailed ?? []), ...dropped.map(c => c.cmd)])] })), checks: marked, checksNote: [cur.checksNote, envLine].filter(Boolean).join(' ') }))
+    if (!noted || noted.phase !== 'checks') return
+  }
+  const rest = failed.filter(c => !dropped.some(d => d.cmd === c.cmd))
   // A check that fails on the base too fails without this change: the builder isn't sent after it.
-  const onBase = await failingOnBase($, rid, after, failed, new Map(cmds.map(a => [a.join(' '), a])))
+  const onBase = rest.length ? await failingOnBase($, rid, after, rest, new Map(cmds.map(a => [a.join(' '), a]))) : []
   if (onBase === null) return
-  const own = failed.filter(c => !onBase.includes(c.cmd))
+  const own = rest.filter(c => !onBase.includes(c.cmd))
+  let baseLine = ''
   if (onBase.length) {
-    const marked = results.map(c => (onBase.includes(c.cmd) ? { ...c, failsOnBase: true } : c))
-    const line = `Failing the same way on the base (${after.base}), so not caused by this change: ${onBase.join(', ')}.`
+    const marked = checksNow.map(c => (onBase.includes(c.cmd) ? { ...c, failsOnBase: true } : c))
+    baseLine = `Failing the same way on the base (${after.base}), so not caused by this change: ${onBase.join(', ')}.`
+    const line = baseLine
     await record($, rid, 'checks', line)
     const noted = await patch($, rid, cur => ({ ...bump(cur, st => ({ ...st, baseFailed: [...new Set([...(st.baseFailed ?? []), ...onBase])] })), checks: marked, checksNote: [cur.checksNote, line].filter(Boolean).join(' ') }))
     if (!noted || noted.phase !== 'checks') return
-    if (!own.length) {
-      if (stopOnBaseFailure) return block($, rid, { on: 'checks' }, `${line} Fix them on the default branch, or Skip the check, then Retry.`)
-      return startReviews($, rid)
-    }
   }
-  if (after.checkRound < MAX_CHECK_ROUNDS) return startBuild($, rid, [], own)
-  await block($, rid, { on: 'checks' }, `The checks still fail after ${after.checkRound} builder passes: ${own.map(c => c.cmd).join(', ')}.`)
+  if (own.length) {
+    if (after.checkRound < MAX_CHECK_ROUNDS) return startBuild($, rid, [], own)
+    return block($, rid, { on: 'checks' }, `The checks still fail after ${after.checkRound} builder passes: ${own.map(c => c.cmd).join(', ')}.`)
+  }
+  // A claim never goes on to the reviewers: the person reads it, then fixes the machine or Skips the check.
+  if (claimed.length) return block($, rid, { on: 'checks' }, `The builder says it can't fix ${claimed.map(x => `${x.check.cmd}: ${x.why}`).join('; ')}. Fix it here (install what it needs) or Skip the check, then Retry.`)
+  if (onBase.length) {
+    if (stopOnBaseFailure) return block($, rid, { on: 'checks' }, `${baseLine} Fix them on the default branch, or Skip the check, then Retry.`)
+    return startReviews($, rid)
+  }
+  // Only failures outside the change: as an old failure, under the same option.
+  if (stopOnBaseFailure) return block($, rid, { on: 'checks' }, `${envLine} Install what it needs or Skip the check, then Retry.`)
+  return startReviews($, rid)
 }
 
 // Runs each failing check once on the run's base commit, in a worktree of its own (set up as the run's
@@ -1238,12 +1288,39 @@ async function onApprover($: EngineInterface, rid: string, answer: string, why: 
   const unverified = parsed.decision === 'APPROVE' && r0 !== null && !ranChecks(r0).length
   // The builder said its own test run failed (L2): an APPROVE over that is the person's call too.
   const failingTests = parsed.decision === 'APPROVE' && !unverified && !!r0?.builderTests?.failing
-  const decision = unverified || failingTests ? 'ESCALATE' : parsed.decision
+  // The path floor: an APPROVE over a branch that touches a file of escalate_paths (CI, dependencies,
+  // secrets) is the person's call, whatever the approver judged. A git failure fails closed.
+  let pathSentence = ''
+  let pathRecord = ''
+  if (parsed.decision === 'APPROVE' && r0 !== null) {
+    const patterns = (await configOf($, rootOf(r0))).escalatePaths
+    if (patterns.length) {
+      const names = await git($, ['diff', '--name-status', '-z', ...spanOf(r0)], r0.worktree)
+      if (names.exitCode !== 0) {
+        const err = tailOf(names.stderr, 1) || `exit code ${names.exitCode}`
+        pathSentence = `The factory could not list the branch's changed files (${err}), so its path rules weren't checked.`
+        pathRecord = `git diff --name-status failed: ${err}`
+      } else {
+        const hits = escalationHits(names.stdout, patterns)
+        if (hits.length) {
+          const shown = hits.slice(0, 10).map(h => `${shownPath(h.path)} (matches ${h.pattern})`).join(', ')
+          pathSentence = `The change touches paths that always need a person (escalate_paths): ${shown}${hits.length > 10 ? `, and ${hits.length - 10} more` : ''}.`
+          pathRecord = hits.map(h => `${shownPath(h.path)}  ${h.pattern}`).join('\n')
+        }
+      }
+    }
+  }
+  const pathFloor = !!pathSentence
+  const decision = unverified || failingTests || pathFloor ? 'ESCALATE' : parsed.decision
+  const approverSaid = parsed.reason ? ` (${parsed.reason})` : ''
   const reason = unverified
-    ? `The approver would approve${parsed.reason ? ` (${parsed.reason})` : ''}, but no check ran, so nothing was verified by running it. Approve the PR anyway if the reviews are enough, or set the checks option.`
+    ? `The approver would approve${approverSaid}, but no check ran, so nothing was verified by running it. Approve the PR anyway if the reviews are enough, or set the checks option.${pathFloor ? ` ${pathSentence}` : ''}`
     : failingTests
-      ? `The approver would approve${parsed.reason ? ` (${parsed.reason})` : ''}, but the builder reported failing tests: ${r0!.builderTests!.text}. Approve the PR anyway if they aren't the change's, or send it back with /factory rework.`
-      : parsed.reason
+      ? `The approver would approve${approverSaid}, but the builder reported failing tests: ${r0!.builderTests!.text}. Approve the PR anyway if they aren't the change's, or send it back with /factory rework.${pathFloor ? ` ${pathSentence}` : ''}`
+      : pathFloor
+        ? `The approver would approve${approverSaid}, but ${pathSentence[0]!.toLowerCase()}${pathSentence.slice(1)} Approve the PR anyway if these changes are meant, or send it back with /factory rework.`
+        : parsed.reason
+  if (pathFloor) await record($, rid, 'path rules', pathRecord)
   if (decision === 'ESCALATE') {
     await block($, rid, { on: 'escalate' }, reason, r => ({ ...r, steps: { ...r.steps, approver: { ...r.steps.approver, state: 'changes' } } }))
     await recordStats($, rid)
@@ -1663,7 +1740,9 @@ async function onAgentDone($: EngineInterface, rid: string, agentId: string, ans
     if (!why && answer.trim()) {
       const tests = parseBuilderTests(answer)
       await patch($, rid, cur => {
-        const next = { ...cur, summary: summaryOf(answer), builderTests: tests }
+        // cur.checks are the checks the builder was sent this round (none on a first build).
+        const claims = parseCannotFix(answer, cur.checks.filter(c => !c.ok && !c.isMissing && !c.envWhy && !c.failsOnBase), cur.worktree)
+        const next = { ...cur, summary: summaryOf(answer), builderTests: tests, cannotFix: claims.length ? claims : undefined }
         return tests ? next : bump(next, s => ({ ...s, formatMisses: [...s.formatMisses, `builder (round ${cur.round + 1}): no TESTS line`].slice(-12) }))
       })
     }

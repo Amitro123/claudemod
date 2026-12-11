@@ -7,8 +7,9 @@ import { buildPrompt, extrasFrom, ledgerOf, LENSES, outcomesLine, prCommands, pr
 import type { Run } from '../types'
 import { posix } from './support/posix'
 import { linesByFile, parseIntake, reviewPlan, touchesUi } from '../hooks/intake'
-import { costLine, DEFAULT_CONFIG, globMatch, parseConfig, protectedHits } from '../hooks/config'
+import { costLine, DEFAULT_CONFIG, DEFAULT_ESCALATE_PATHS, escalationHits, globMatch, parseConfig, protectedHits, shownPath } from '../hooks/config'
 import { issueFile, parsePages, parseRestIssue, parseRestIssueList, queueLines, refusal, trustedComments, type Issue } from '../hooks/issues'
+import { envFailure, parseCannotFix } from '../hooks/flow'
 import { parseBuilderTests as builderTestsOf, nextActionsOf, forbidsPush, parseBuilderTests, parseNotChecked, parseUnderstood, summaryOf } from '../hooks/flow'
 import { cleanFeature, couldNotStart, detectChecks, detectSetup, leftOut, neverCommit, slugOf, untrackedOf, modelsFor, parseDecision, parseSize, parseSkills, progressNote, titleOf, parseTasks, parseVerdict, planPrompt, specPrompt, splitChecks } from '../hooks/flow'
 import { factoryArgs, goalPrompt, startLine, factoryPlanApprovedArgs, factoryPlanResultArgs, PLAN_APPROVED_FOR_FACTORY, planApprovedForFactory, PLAN_KEPT_FOR_FACTORY, planChangesForFactory } from '../hooks/texts'
@@ -152,8 +153,9 @@ function engine(on: On, { hold = '', goalRun = true, fails = 0, files = ['packag
     if (remoteBase && cmd === 'git merge-base --is-ancestor fff111 HEAD') return { value: { exitCode: 1, stdout: '', stderr: '' } } as never
     if (cmd === `git merge --no-edit origin/${branch}` && mergeFails) return { value: { exitCode: 1, stdout: 'CONFLICT (content): Merge conflict in src/mw.ts', stderr: '' } } as never
     if (cmd.startsWith('git rev-parse --verify')) return { value: { exitCode: 1, stdout: '', stderr: '' } } as never
-    // The branch's changed files for the review route (`changedFiles`, name-status -z).
-    if (cmd.startsWith('git diff --name-status -z')) return ok(changedFiles)
+    // The branch's changed files for the review route and the path floor (`changedFiles`, name-status -z);
+    // `outputs` can override one (a test may set it mid-run, to fail only a later call).
+    if (cmd.startsWith('git diff --name-status -z')) return outputs[cmd] ? ({ value: outputs[cmd] } as never) : ok(changedFiles)
     if (cmd.startsWith('git ') && outputs[cmd]) return { value: outputs[cmd] } as never
     if (cmd.startsWith('git ')) return ok()
     // `issues`: GitHub's REST API through gh, by number (REST-shaped fixtures; an issue's `thread` is
@@ -1513,7 +1515,168 @@ describe('pytest that found nothing, or no pytest at all, is not a failure (code
   }
 })
 
+describe("a check failing for a reason the builder can't fix is not sent to it (#191)", () => {
+  const COLLECT = { exitCode: 2, stdout: "==== ERRORS ====\n___ ERROR collecting tests/test_api.py ___\nModuleNotFoundError: No module named 'requests'\nInterrupted: 1 error during collection", stderr: '' }
+  const PYFILES = ['package.json', 'node_modules', 'conftest.py']
+  const checksRecord = (w: { written: Record<string, string> }) => Object.entries(w.written).filter(([k]) => k.includes('.record/') && k.endsWith('-checks.md')).map(([, v]) => v).join('\n')
+
+  test('a pytest collection error: dropped with its reason, no builder round, on to the reviewers', async ($, on) => {
+    const w = engine(on, { files: PYFILES, outputs: { 'python -m pytest -q': COLLECT } })
+    await toReviews($)
+    expect(w.ran).toContain('git diff --name-only -z abc123 HEAD')
+    expect(w.spawned.filter(a => a.subagentType === 'factory:builder')).toHaveLength(1)
+    expect(w.spawned.slice(2).map(s => s.subagentType)).toEqual(['factory:security-reviewer', 'factory:code-reviewer'])
+    expect(checksRecord(w)).toContain("Not sent to the builder, a failure it can't fix here: python -m pytest -q (`requests` is not installed here)")
+    const status = String((await $.tool.call({ tool: 'mcp__factory__status' } as never)).result)
+    expect(status).toMatch(/Checks note: .*Not sent to the builder, a failure it can't fix here: python -m pytest -q/)
+    expect(status).toContain('failed for a reason outside the change (not sent to the builder): python -m pytest -q')
+    // The reviewers and the approver read it on the check itself.
+    expect(last(w).prompt).toContain('python -m pytest -q FAILED for a reason outside the change')
+    await answer($, 'a3', PASS)
+    await answer($, 'a4', PASS)
+    const approver = w.spawned.find(s => s.subagentType === 'factory:approver')!
+    expect(approver.prompt).toMatch(/python -m pytest -q FAILED for a reason outside the change/)
+    expect(approver.prompt).toMatch(/Check notes: .*Not sent to the builder/)
+  })
+
+  test('with baseFailures stop, a failure outside the change stops the run for the person', { options: { baseFailures: 'stop' } }, async ($, on) => {
+    const w = engine(on, { files: PYFILES, outputs: { 'python -m pytest -q': COLLECT } })
+    await toReviews($)
+    expect(w.spawned.filter(a => a.subagentType === 'factory:builder')).toHaveLength(1)
+    expect(w.spawned.some(s => s.subagentType.endsWith('reviewer'))).toBe(false)
+    expect(await bandText($)).toMatch(/Not sent to the builder, a failure it can't fix here: python -m pytest -q/)
+  })
+
+  test('the guard: a collection error in a file the branch changed goes to the builder as today', async ($, on) => {
+    // The base worktree can't be made, so the base answers nothing and the builder goes, as for any new failure.
+    const w = engine(on, { files: PYFILES, worktree: ['', 'fatal: could not check out the base'], outputs: { 'python -m pytest -q': COLLECT, 'git diff --name-only -z abc123 HEAD': { exitCode: 0, stdout: 'src/mw.ts\0tests/test_api.py\0', stderr: '' } } })
+    await toReviews($)
+    expect(last(w)).toMatchObject({ subagentType: 'factory:builder' })
+    expect(last(w).prompt).toContain('ERROR collecting')
+    expect(checksRecord(w)).not.toContain('Not sent to the builder')
+  })
+
+  test("a branch diff git can't list classifies nothing: the builder goes", async ($, on) => {
+    const w = engine(on, { files: PYFILES, worktree: ['', 'fatal: could not check out the base'], outputs: { 'python -m pytest -q': COLLECT, 'git diff --name-only -z abc123 HEAD': { exitCode: 128, stdout: '', stderr: 'fatal: bad revision' } } })
+    await toReviews($)
+    expect(last(w)).toMatchObject({ subagentType: 'factory:builder' })
+    expect(last(w).prompt).toContain('ERROR collecting')
+  })
+
+  test("the builder's claim stops the run for the person, and a Retry doesn't send it back", async ($, on) => {
+    const w = engine(on, { fails: 5 })
+    await toReviews($)
+    expect(last(w)).toMatchObject({ id: 'a3', subagentType: 'factory:builder' })
+    expect(last(w).prompt).toContain('CANNOT FIX: <the check\'s command, exactly> -- <why>')
+    await answer($, 'a3', "Tried.\nCANNOT FIX: npm test -- needs a Postgres server this machine doesn't have\nTESTS: npm test -> 0 passed, 1 failed")
+    expect(w.spawned).toHaveLength(3)
+    expect(w.spawned.some(s => s.subagentType.endsWith('reviewer'))).toBe(false)
+    const band = await bandText($)
+    expect(band).toMatch(/builder says it can't fix npm test: needs a Postgres server/)
+    expect(band).not.toMatch(/still fail after/)
+    expect(String((await $.tool.call({ tool: 'mcp__factory__status' } as never)).result)).toMatch(/Checks note: .*npm test \(the builder says it can't fix it: needs a Postgres server/)
+    const tests = w.ran.filter(c => c === 'npm test').length
+    const sends = w.sends.length
+    expect(await command($, 'retry')).toMatch(/Retrying: the checks/)
+    expect(w.ran.filter(c => c === 'npm test').length).toBe(tests + 1)
+    expect(w.spawned).toHaveLength(3)
+    expect(w.sends.length).toBe(sends)
+    expect(await bandText($)).toMatch(/builder says it can't fix npm test: needs a Postgres server/)
+  })
+
+  test('a claim for a check the builder was not sent is ignored', async ($, on) => {
+    const w = engine(on, { fails: 5 })
+    await startRun($)
+    await answer($, 'a1', SPEC_ANSWER)
+    await command($, 'plan-approved')
+    await answer($, 'a2', 'built\nCANNOT FIX: npm test -- no database here')
+    expect(last(w)).toMatchObject({ id: 'a3', subagentType: 'factory:builder' })
+    expect(last(w).prompt).toContain('expected 429')
+  })
+
+  test('a claimed check that now passes goes on to the reviewers: a claim only holds a failing check', async ($, on) => {
+    const w = engine(on, { fails: 1 })
+    await toReviews($)
+    expect(last(w)).toMatchObject({ id: 'a3', subagentType: 'factory:builder' })
+    // The claim is for the failure it was sent; this round npm test passes, so nothing blocks.
+    await answer($, 'a3', 'CANNOT FIX: npm test -- needs a Postgres server')
+    expect(w.spawned.slice(3).map(s => s.subagentType)).toEqual(['factory:security-reviewer', 'factory:code-reviewer'])
+  })
+})
+
 describe('the parsers', () => {
+  test('envFailure: which failing check output is the machine\'s, not the change\'s', () => {
+    const py = ['python', '-m', 'pytest', '-q']
+    const ctx = { own: ['mypkg', 'src', 'package.json'], changed: ['src/mw.ts'] }
+    const rows: [string, { argv: string[]; exitCode: number; said: string }, { own: string[]; changed: string[]; worktree?: string }, string | null][] = [
+      // Rule 1: a package from outside the project.
+      ['outside module', { argv: py, exitCode: 1, said: "ModuleNotFoundError: No module named 'requests'" }, ctx, '`requests` is not installed here'],
+      // The project's own package missing is its code (a rename, a bad path).
+      ['own module', { argv: py, exitCode: 1, said: "ModuleNotFoundError: No module named 'mypkg'" }, ctx, null],
+      // A submodule of its own package: the first dotted segment decides.
+      ['own submodule', { argv: py, exitCode: 1, said: "No module named 'mypkg.sub'" }, ctx, null],
+      // A module whose folder the branch touches is the branch's.
+      ['module dir changed', { argv: py, exitCode: 1, said: "No module named 'limiter'" }, { own: [], changed: ['limiter/core.py'] }, null],
+      // A changed path printed in the output: the guard holds for rule 1 too.
+      ['rule 1, changed path in output', { argv: py, exitCode: 1, said: "src/mw.ts: No module named 'requests'" }, ctx, null],
+      // Rule 2: pytest that couldn't collect (exit 2).
+      ['collection error', { argv: py, exitCode: 2, said: '___ ERROR collecting tests/test_x.py ___\nE   fixture setup broke\nInterrupted: 1 error during collection' }, ctx, 'pytest could not collect the tests'],
+      // The same text with exit 1 is tests that failed: ordinary.
+      ['exit 1, same text', { argv: py, exitCode: 1, said: '___ ERROR collecting tests/test_x.py ___\nInterrupted: 1 error during collection' }, ctx, null],
+      // A SyntaxError inside a collection error is code the builder can fix.
+      ['collection, SyntaxError', { argv: py, exitCode: 2, said: '___ ERROR collecting tests/test_x.py ___\nE   SyntaxError: invalid syntax\nInterrupted: 1 error during collection' }, ctx, null],
+      // A collection error in a file the branch changed, with the worktree's path in front.
+      ['collection, changed file under the worktree', { argv: py, exitCode: 2, said: '___ ERROR collecting /w/tests/test_x.py ___\nInterrupted: 1 error during collection' }, { own: [], changed: ['tests/test_x.py'], worktree: '/w' }, null],
+      // Not pytest at all: exit 2 with the words is not rule 2.
+      ['not pytest', { argv: ['npm', 'test'], exitCode: 2, said: 'ERROR collecting things' }, ctx, null],
+      // Rule 3: a tool missing, in sh's, bash's and Windows' words.
+      ['sh not found', { argv: ['npm', 'test'], exitCode: 127, said: 'sh: 1: jest: not found' }, ctx, '`jest` is not installed here'],
+      ['bash command not found', { argv: ['npm', 'test'], exitCode: 127, said: 'bash: line 1: jest: command not found' }, ctx, '`jest` is not installed here'],
+      ['windows', { argv: ['npm', 'test'], exitCode: 1, said: "'jest' is not recognized as an internal or external command,\noperable program or batch file." }, ctx, '`jest` is not installed here'],
+      // A path that isn't found is the repository's own script.
+      ['a path', { argv: ['npm', 'test'], exitCode: 127, said: 'sh: 1: ./x.sh: not found' }, ctx, null],
+      ['a bare path line', { argv: ['npm', 'test'], exitCode: 127, said: './x.sh: not found' }, ctx, null],
+      // A script the branch added, by its stem.
+      ['script the branch added', { argv: ['npm', 'test'], exitCode: 127, said: 'sh: 1: lint: not found' }, { own: [], changed: ['bin/lint.sh'] }, null],
+      ['rule 3, changed path in output', { argv: ['npm', 'test'], exitCode: 127, said: 'src/mw.ts\nsh: 1: jest: not found' }, ctx, null],
+      // Rule 4: a plugin with no hooks module.
+      ['no hooks module', { argv: ['claude', 'plugin', 'test', 'plugins/x'], exitCode: 1, said: 'error: no hooks module to load' }, ctx, "claude plugin test needs a hooks module this plugin doesn't have"],
+      ['rule 4, changed path in output', { argv: ['claude', 'plugin', 'test', 'plugins/x'], exitCode: 1, said: 'src/mw.ts: no hooks module to load' }, ctx, null],
+      // An ordinary assertion failure.
+      ['assertion', { argv: ['npm', 'test'], exitCode: 1, said: 'FAIL src/mw.test.ts\n  expected 429' }, { own: [], changed: [] }, null],
+      // pytest itself missing is the isMissing path's, not rule 1's.
+      ['no pytest', { argv: py, exitCode: 1, said: '/usr/bin/python3: No module named pytest' }, ctx, null],
+    ]
+    for (const [name, c, x, want] of rows) expect([name, envFailure(c, x)]).toEqual([name, want])
+  })
+
+  test("parseCannotFix: the builder's claims, only for the checks it was sent", () => {
+    const sent = [{ cmd: 'npm test', ok: false, tail: 'FAIL /w/a.test.ts 12ms' }, { cmd: 'python -m pytest -q', ok: false, tail: 'E boom' }]
+    const shape = 'FAIL <dir>/a.test.ts <dur>'
+    // A matching line, with the shape of the failure it was sent.
+    expect(parseCannotFix('CANNOT FIX: npm test -- no Postgres here', sent, '/w')).toEqual([{ cmd: 'npm test', why: 'no Postgres here', shape }])
+    // A backticked command, a bullet and bold around the marker.
+    expect(parseCannotFix('- **CANNOT FIX:** `npm test` -- no Postgres', sent, '/w')).toEqual([{ cmd: 'npm test', why: 'no Postgres', shape }])
+    // The other separators.
+    expect(parseCannotFix('CANNOT FIX: npm test — no Postgres', sent).map(x => x.why)).toEqual(['no Postgres'])
+    expect(parseCannotFix('CANNOT FIX: python -m pytest -q: no requests', sent).map(x => [x.cmd, x.why])).toEqual([['python -m pytest -q', 'no requests']])
+    // A command not among those sent, or a prefix of one: dropped.
+    expect(parseCannotFix('CANNOT FIX: npm run lint -- no eslint', sent)).toEqual([])
+    expect(parseCannotFix('CANNOT FIX: npm -- no eslint', sent)).toEqual([])
+    // No why: dropped.
+    expect(parseCannotFix('CANNOT FIX: npm test --', sent)).toEqual([])
+    expect(parseCannotFix('CANNOT FIX: npm test', sent)).toEqual([])
+    // Control characters out, one line, 200 characters at most.
+    const long = parseCannotFix(`CANNOT FIX: npm test -- a\tb\u0007c\r ${'x'.repeat(400)}`, sent)[0]!.why
+    expect(long).toHaveLength(200)
+    expect(long.startsWith('a b c x')).toBe(true)
+    expect(/[\u0000-\u001f]/.test(long)).toBe(false)
+    // Two lines for one command: the last wins.
+    expect(parseCannotFix('CANNOT FIX: npm test -- first\nCANNOT FIX: npm test -- second', sent).map(x => x.why)).toEqual(['second'])
+    // Nothing sent: nothing claimed.
+    expect(parseCannotFix('CANNOT FIX: npm test -- no Postgres', [])).toEqual([])
+  })
+
   test('tasks, with priorities and what they need', () => {
     expect(parseTasks(SPEC_ANSWER)).toEqual([
       { title: 'Token bucket core', priority: 'high', dependsOn: [] },
@@ -2127,7 +2290,15 @@ describe("a check whose program isn't installed is skipped, not failed", () => {
   test('exit 127 from a check that started (a script whose inner command is missing) is a failure', { options: { checks: 'sh-missing; npm test' } } as never, async ($: Engine, on: On) => {
     const w = engine(on)
     await toReviews($)
-    // The builder gets a round for it, as for any red check, and no reviewer starts yet.
+    // A failure, not a program that isn't installed: but its shell says the tool it calls isn't on this
+    // machine (#191), so the builder isn't sent a round it can't win; the reviewers are told.
+    expect(w.spawned.filter(s => s.subagentType === 'factory:builder')).toHaveLength(1)
+    expect(last(w).prompt).toContain('sh-missing FAILED for a reason outside the change (`vitest` is not installed here), not sent to the builder')
+  })
+
+  test('exit 127 for a script the branch changed is still the builder\'s', { options: { checks: 'sh-missing; npm test' } } as never, async ($: Engine, on: On) => {
+    const w = engine(on, { outputs: { 'git diff --name-only -z abc123 HEAD': { exitCode: 0, stdout: 'bin/vitest\0', stderr: '' } } })
+    await toReviews($)
     expect(last(w)).toMatchObject({ subagentType: 'factory:builder' })
     expect(last(w).prompt).toContain('$ sh-missing')
   })
@@ -3052,6 +3223,118 @@ describe('the intake decides before the spec (intake on)', () => {
     expect(costLine({ 'claude-opus-5-5': { input: 1e6, output: 1e5, cacheWrite: 0, cacheRead: 0 }, m: { input: 5, output: 5, cacheWrite: 0, cacheRead: 0 } }, DEFAULT_CONFIG.prices)).toBe('Cost: $6.00 API-equivalent (claude-opus-5-5 $6.00; no price for m).')
   })
 
+  test('escalate_paths: the defaults, a replacement, an addition, [] and a wrong value', () => {
+    expect(parseConfig(null).escalatePaths).toEqual([...DEFAULT_ESCALATE_PATHS])
+    for (const p of ['.github/workflows/*', 'package.json', 'pyproject.toml', 'requirements*.txt', 'Cargo.toml', 'go.mod', 'package-lock.json', 'yarn.lock', 'pnpm-lock.yaml', 'poetry.lock', 'Cargo.lock', 'go.sum', '.env', '*.pem', '*secret*', '*credential*', 'requirements/*', 'constraints.txt', 'Dockerfile', '.github/dependabot.yml', '.pre-commit-config.yaml', '.yarnrc.yml', '.factory/config.json']) expect(DEFAULT_ESCALATE_PATHS).toContain(p)
+    const extra = parseConfig('{"escalate_paths_extra":["plugins/factory/*"]}')
+    expect(extra.escalatePaths).toEqual([...DEFAULT_ESCALATE_PATHS, 'plugins/factory/*'])
+    expect(extra.warnings).toEqual([])
+    const replaced = parseConfig('{"escalate_paths":["./a/*"," b "]}')
+    expect(replaced.escalatePaths).toEqual(['a/*', 'b'])
+    expect(replaced.warnings).toEqual([])
+    expect(parseConfig('{"escalate_paths":["a/*"]}').escalatePaths).toEqual(['a/*'])
+    const off = parseConfig('{"escalate_paths":[]}')
+    expect(off.escalatePaths).toEqual([])
+    expect(off.warnings).toEqual([])
+    // camelCase aliases, the extra on top of a replacement, and a duplicate not repeated.
+    expect(parseConfig('{"escalatePaths":["a/*"],"escalatePathsExtra":["a/*","b"]}').escalatePaths).toEqual(['a/*', 'b'])
+    // A wrong value never removes the floor: a warning, and the defaults stay.
+    for (const [text, w] of [['{"escalate_paths":"x"}', 'escalate_paths is not'], ['{"escalate_paths_extra":[1]}', 'escalate_paths_extra is not'], ['{"escalate_paths":["a",""]}', 'escalate_paths is not'], ['{"escalate_paths_extra":"plugins/*"}', 'escalate_paths_extra is not']] as const) {
+      const c = parseConfig(text)
+      expect(c.warnings).toHaveLength(1)
+      expect(c.warnings[0]).toContain(w)
+      expect(c.escalatePaths).toEqual([...DEFAULT_ESCALATE_PATHS])
+    }
+  })
+
+  // Each row: a path, the default pattern it should match (null: none), and why the row is here.
+  const ESCALATION_TABLE: [string, string | null, string][] = [
+    ['.github/workflows/inspector.yml', '.github/workflows/*', "PR #255's CI trigger widening"],
+    ['.github/workflows/sub/deep.yml', '.github/workflows/*', 'a pattern with / crosses folders'],
+    ['demo/package.json', 'package.json', 'a name with no / matches in any folder'],
+    ['requirements-dev.txt', 'requirements*.txt', 'a wildcard in a name'],
+    ['Cargo.lock', 'Cargo.lock', 'a lockfile at the root'],
+    ['app/.env', '.env', 'a dotfile in a folder'],
+    ['app/.env.example', '.env.*', 'an accepted false positive (spec Open questions)'],
+    ['certs/server.key', '*.key', 'a key by its extension'],
+    ['src/auth/session.ts', 'auth', 'a folder name matches as a segment'],
+    ['config/Secrets.yml', '*secret*', 'case-insensitive'],
+    ['GITHUB/WORKFLOWS/x.yml', null, 'a / pattern is anchored: .github is not github'],
+    ['.GitHub/Workflows/ci.yml', '.github/workflows/*', 'case-insensitive with a /'],
+    ['src/mw.ts', null, 'ordinary code'],
+    ['docs/package.json.md', null, 'a name only containing a manifest name'],
+    ['src/author.ts', null, 'auth is a whole segment, not a prefix'],
+    ['.github/CODEOWNERS', null, 'under .github but not a workflow or action'],
+    ['src/sum/go.summary', null, 'go.sum is a whole name'],
+    ['requirements/base.txt', 'requirements/*', "pip's folder layout, not just requirements*.txt"],
+    ['constraints.txt', 'constraints.txt', 'a pip constraints file'],
+    ['Dockerfile', 'Dockerfile', 'the image a build runs from'],
+    ['.github/dependabot.yml', '.github/dependabot.yml', 'automated dependency-bump PRs'],
+    ['.pre-commit-config.yaml', '.pre-commit-config.yaml', 'hooks that run with the repository'],
+    ['.yarnrc.yml', '.yarnrc.yml', "yarn's own config (a plugin, a registry)"],
+    ['.factory/config.json', '.factory/config.json', "this floor's own control (F1/retro review of #258)"],
+    ['.github/workflows/a\nb.yml', '.github/workflows/*', 'a newline in a name: -z reads it raw, * still crosses it (F1/review-pr of #258)'],
+    ['.github/workflows/a\rb.yml', '.github/workflows/*', 'a carriage return, the other line end'],
+    ['.github/workflows/a\u2028b.yml', '.github/workflows/*', "U+2028, a line end to JavaScript's ."],
+    ['.github/workflows/a\u2029b.yml', '.github/workflows/*', 'U+2029, the same'],
+    ['.github/workflows\n/ci.yml', null, 'a newline in the folder: not .github/workflows, so no match'],
+  ]
+  for (const [path, pattern, why] of ESCALATION_TABLE) {
+    test(`escalationHits with the defaults: ${path} -> ${pattern ?? 'no match'} (${why})`, () => {
+      const hits = escalationHits(['M', path, ''].join('\0'), DEFAULT_ESCALATE_PATHS)
+      expect(hits).toEqual(pattern === null ? [] : [{ path, pattern }])
+    })
+  }
+
+  test('escalationHits: every status counts, a rename by both names, each path once, in diff order', () => {
+    const z = ['A', '.github/workflows/new.yml', 'D', 'yarn.lock', 'R100', 'src/a.ts', 'src/auth/a.ts', 'M', 'src/mw.ts', 'C75', 'package.json', 'web/package.json', 'M', 'yarn.lock', 'T', 'id_rsa', ''].join('\0')
+    expect(escalationHits(z, DEFAULT_ESCALATE_PATHS)).toEqual([
+      { path: '.github/workflows/new.yml', pattern: '.github/workflows/*' },
+      { path: 'yarn.lock', pattern: 'yarn.lock' },
+      { path: 'src/auth/a.ts', pattern: 'auth' },
+      { path: 'package.json', pattern: 'package.json' },
+      { path: 'web/package.json', pattern: 'package.json' },
+      { path: 'id_rsa', pattern: 'id_rsa*' },
+    ])
+    // A rename's old name counts too.
+    expect(escalationHits(['R100', '.github/workflows/a.yml', 'ci/a.yml', ''].join('\0'), DEFAULT_ESCALATE_PATHS)).toEqual([{ path: '.github/workflows/a.yml', pattern: '.github/workflows/*' }])
+    // The first pattern in list order wins; ** is *; a space and unicode are read raw.
+    expect(escalationHits(['M', 'a/my secret.txt', ''].join('\0'), ['*.txt', '*secret*'])).toEqual([{ path: 'a/my secret.txt', pattern: '*.txt' }])
+    expect(escalationHits(['M', 'plugins/factory/hooks/register.tsx', ''].join('\0'), ['plugins/**'])).toEqual([{ path: 'plugins/factory/hooks/register.tsx', pattern: 'plugins/**' }])
+    expect(escalationHits(['M', 'ספרים/auth.ts', ''].join('\0'), ['auth.*'])).toEqual([{ path: 'ספרים/auth.ts', pattern: 'auth.*' }])
+    expect(escalationHits(['M', '.github/workflows/ci.yml', ''].join('\0'), [])).toEqual([])
+    expect(escalationHits('', DEFAULT_ESCALATE_PATHS)).toEqual([])
+  })
+
+  test('escalate_paths: a leading / is the root, a trailing / is the whole folder (F3/review-pr of #258)', () => {
+    const c = parseConfig('{"escalate_paths":["/package.json","plugins/factory/","/ci/"]}')
+    expect(c.escalatePaths).toEqual(['package.json', 'plugins/factory/*', 'ci/*'])
+    expect(c.warnings).toEqual([])
+    expect(escalationHits(['M', 'plugins/factory/hooks/flow.ts', 'M', 'package.json', ''].join('\0'), c.escalatePaths)).toEqual([
+      { path: 'plugins/factory/hooks/flow.ts', pattern: 'plugins/factory/*' },
+      { path: 'package.json', pattern: 'package.json' },
+    ])
+    // Only slashes is no pattern: a warning, and the defaults stay.
+    expect(parseConfig('{"escalate_paths":["/"]}').escalatePaths).toEqual([...DEFAULT_ESCALATE_PATHS])
+  })
+
+  // A branch's file name goes into a public issue comment: one line, in a code span, no mention (F2, F4/review-pr of #258).
+  const SHOWN_PATH_TABLE: [string, string, string][] = [
+    ['src/a.ts', '`src/a.ts`', 'an ordinary path, in a code span'],
+    ['a\nb.yml', '`a\\nb.yml`', 'a newline is shown escaped, not a new line'],
+    ['a\rb\tc', '`a\\rb\\tc`', 'other control characters too'],
+    ['a\u2028b', '`a\\u2028b`', 'U+2028, a line end to some renderers'],
+    ['notes/@org/team-secret.md', '`notes/@\u200borg/team-secret.md`', 'an @name is not a mention'],
+    ['a`b.md', "`a'b.md`", 'a backtick would close the code span'],
+    ['ספרים/a b.ts', '`ספרים/a b.ts`', 'unicode and a space stay as they are'],
+  ]
+  for (const [path, shown, why] of SHOWN_PATH_TABLE) {
+    test(`shownPath: ${JSON.stringify(path)} (${why})`, () => {
+      expect(shownPath(path)).toBe(shown)
+      expect(shownPath(path)).not.toMatch(/[\r\n\u2028\u2029]/)
+    })
+  }
+
   test('ACCEPT at low risk: intake on opus first, the spec within its scope, opus builds, code alone reviews on haiku', ON as never, async ($: Engine, on: On) => {
     const w = engine(on)
     const started = await startRun($)
@@ -3146,6 +3429,125 @@ describe('the intake decides before the spec (intake on)', () => {
     expect(w.spawned).toHaveLength(1)
     await command($, 'retry')
     expect(last(w)).toMatchObject({ id: 'a2', subagentType: 'factory:intake' })
+  })
+})
+
+// Every agent started so far that hasn't answered answers PASS, until the approver is the one waiting:
+// a CI or auth path can add reviewers, so the approver's id isn't fixed.
+async function untilApprover($: Engine, w: { spawned: Spawned[] }, done: Set<string>) {
+  for (let i = 0; i < 10 && last(w).subagentType !== 'factory:approver'; i++) {
+    for (const s of [...w.spawned]) {
+      if (done.has(s.id)) continue
+      done.add(s.id)
+      await answer($, s.id, PASS)
+    }
+  }
+  expect(last(w).subagentType).toBe('factory:approver')
+  return last(w).id
+}
+
+const CI = ['M', '.github/workflows/ci.yml', ''].join('\0')
+const runOf = (w: { written: Record<string, string> }) => JSON.parse(w.written['/repo/.factory/rate-limiter.record/run.json']!) as { phase: string; note: string; blocked?: { on: string } }
+const pathRecord = (w: { written: Record<string, string> }) => Object.entries(w.written).find(([k]) => /rate-limiter\.record\/\d+-path-rules\.md$/.test(k))?.[1]
+
+describe('the path floor: a change to escalate_paths always reaches the person', () => {
+  async function toApprover($: Engine, w: { spawned: Spawned[] }) {
+    await toReviews($)
+    return untilApprover($, w, new Set(['a1', 'a2']))
+  }
+
+  test('an APPROVE over a workflow change escalates, naming the file, the pattern and the approver\'s reason', async ($, on) => {
+    const w = engine(on, { changedFiles: CI })
+    const id = await toApprover($, w)
+    await answer($, id, 'DECISION: APPROVE\nREASON: fine')
+    const r = runOf(w)
+    expect(r.phase).toBe('needs-human')
+    expect(r.blocked?.on).toBe('escalate')
+    expect(r.note).toContain('`.github/workflows/ci.yml` (matches .github/workflows/*)')
+    expect(r.note).toContain('(fine)')
+    expect(r.note).toMatch(/always need a person \(escalate_paths\)/)
+    expect(w.sent.some(s => /Push branch/.test(s))).toBe(false)
+    expect(w.asked.at(-1)).toMatch(/was escalated by the approver/)
+    expect(pathRecord(w)).toContain('`.github/workflows/ci.yml`  .github/workflows/*')
+    expect(w.ran).toContain('git diff --name-status -z abc123 HEAD')
+  })
+
+  test('autoPr does not go past the floor', { options: { autoPr: 'on' } }, async ($, on) => {
+    const w = engine(on, { changedFiles: CI })
+    const id = await toApprover($, w)
+    await answer($, id, 'DECISION: APPROVE\nREASON: fine')
+    expect(runOf(w).phase).toBe('needs-human')
+    expect(w.sent.some(s => /Push branch/.test(s))).toBe(false)
+  })
+
+  test('no matched path: the APPROVE reaches ready as before, with no path record', async ($, on) => {
+    const w = engine(on, { changedFiles: ['M', 'src/mw.ts', ''].join('\0') })
+    const id = await toApprover($, w)
+    await answer($, id, 'DECISION: APPROVE\nREASON: fine')
+    expect(runOf(w).phase).toBe('ready')
+    expect(pathRecord(w)).toBeUndefined()
+  })
+
+  test("the repository's own extra pattern (escalate_paths_extra) escalates", async ($, on) => {
+    const w = engine(on, { configJson: '{"escalate_paths_extra":["plugins/factory/*"]}', changedFiles: ['M', 'plugins/factory/hooks/register.tsx', ''].join('\0') })
+    const id = await toApprover($, w)
+    await answer($, id, 'DECISION: APPROVE\nREASON: fine')
+    expect(runOf(w).phase).toBe('needs-human')
+    expect(runOf(w).note).toContain('`plugins/factory/hooks/register.tsx` (matches plugins/factory/*)')
+  })
+
+  test('escalate_paths [] turns the floor off: a workflow change reaches ready', async ($, on) => {
+    const w = engine(on, { configJson: '{"escalate_paths":[]}', changedFiles: CI })
+    const id = await toApprover($, w)
+    const before = w.ran.filter(c => c.startsWith('git diff --name-status')).length
+    await answer($, id, 'DECISION: APPROVE\nREASON: fine')
+    expect(runOf(w).phase).toBe('ready')
+    // With the floor off, no git call is made for it.
+    expect(w.ran.filter(c => c.startsWith('git diff --name-status')).length).toBe(before)
+  })
+
+  test("git can't list the changed files at the approver step: the APPROVE escalates (fail closed)", async ($, on) => {
+    const outputs: Record<string, { exitCode: number; stdout: string; stderr: string }> = {}
+    const w = engine(on, { changedFiles: ['M', 'src/mw.ts', ''].join('\0'), outputs })
+    const id = await toApprover($, w)
+    outputs['git diff --name-status -z abc123 HEAD'] = { exitCode: 128, stdout: '', stderr: "fatal: bad revision 'abc123'" }
+    await answer($, id, 'DECISION: APPROVE\nREASON: fine')
+    const r = runOf(w)
+    expect(r.phase).toBe('needs-human')
+    expect(r.note).toContain("could not list the branch's changed files (fatal: bad revision 'abc123'), so its path rules weren't checked")
+    expect(pathRecord(w)).toMatch(/git diff --name-status failed/)
+  })
+
+  test("the approver's ESCALATE is unchanged: its own reason, no floor check", async ($, on) => {
+    const w = engine(on, { changedFiles: CI })
+    const id = await toApprover($, w)
+    const before = w.ran.filter(c => c.startsWith('git diff --name-status')).length
+    await answer($, id, 'DECISION: ESCALATE\nREASON: the spec asks for Redis')
+    const r = runOf(w)
+    expect(r.phase).toBe('needs-human')
+    expect(r.note).toBe('the spec asks for Redis')
+    expect(pathRecord(w)).toBeUndefined()
+    expect(w.ran.filter(c => c.startsWith('git diff --name-status')).length).toBe(before)
+  })
+
+  test('no check ran and a path matched: one escalation, both sentences', async ($, on) => {
+    const w = engine(on, { files: [], pkg: '{}', changedFiles: CI })
+    const id = await toApprover($, w)
+    await answer($, id, 'DECISION: APPROVE\nREASON: tests read fine')
+    const r = runOf(w)
+    expect(r.phase).toBe('needs-human')
+    expect(r.note).toContain('no check ran, so nothing was verified by running it')
+    expect(r.note).toContain('`.github/workflows/ci.yml` (matches .github/workflows/*)')
+  })
+
+  test('more than 10 matched files: the first 10 and how many more', async ($, on) => {
+    const many = Array.from({ length: 12 }, (_, i) => ['A', `.github/workflows/w${i}.yml`]).flat()
+    const w = engine(on, { changedFiles: [...many, ''].join('\0') })
+    const id = await toApprover($, w)
+    await answer($, id, 'DECISION: APPROVE\nREASON: fine')
+    const note = runOf(w).note
+    expect(note).toContain('w9.yml` (matches .github/workflows/*), and 2 more')
+    expect(note).not.toContain('w10.yml')
   })
 })
 
@@ -3291,6 +3693,40 @@ describe('GitHub issues are the queue (intake on)', () => {
     await command($, 'approve')
     expect(w.sent.at(-1)).toMatch(/Closes #12/)
     expect(JSON.parse(w.written['/repo/.factory/queue.json']!)['12'].state).toBe('pr')
+  })
+
+  test('an issue run whose approver APPROVEs over a matched path is labelled needs-human, with a comment naming the path', ON as never, async ($: Engine, on: On) => {
+    const w = engine(on, { issues: { 12: issue(12) }, changedFiles: CI })
+    await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true } as never)
+    await command($, 'run 12')
+    await answer($, 'a1', INTAKE('ACCEPT'))
+    await answer($, 'a2', SPEC_ANSWER)
+    await command($, 'plan-approved')
+    await answer($, 'a3', 'built')
+    const id = await untilApprover($, w, new Set(['a1', 'a2', 'a3']))
+    await answer($, id, 'DECISION: APPROVE\nREASON: fine')
+    expect(w.ran).toContain('gh api -X POST repos/{owner}/{repo}/issues/12/labels -f labels[]=factory:needs-human')
+    expect(w.ran.some(c => c.startsWith("gh api -X POST repos/{owner}/{repo}/issues/12/comments -f body=<!-- factory -->\nThe factory's change for this needs a person's decision") && c.includes('`.github/workflows/ci.yml` (matches .github/workflows/*)'))).toBe(true)
+    expect(JSON.parse(w.written['/repo/.factory/queue.json']!)['12'].state).toBe('needs-human')
+  })
+
+  test('a matched path with a newline or an @name reaches the issue comment escaped, on one line, with no mention (F1, F2/review-pr of #258)', ON as never, async ($: Engine, on: On) => {
+    const w = engine(on, { issues: { 12: issue(12) }, changedFiles: ['A', '.github/workflows/a\nb.yml', 'A', 'notes/@org/team-secret.md', ''].join('\0') })
+    await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true } as never)
+    await command($, 'run 12')
+    await answer($, 'a1', INTAKE('ACCEPT'))
+    await answer($, 'a2', SPEC_ANSWER)
+    await command($, 'plan-approved')
+    await answer($, 'a3', 'built')
+    const id = await untilApprover($, w, new Set(['a1', 'a2', 'a3']))
+    await answer($, id, 'DECISION: APPROVE\nREASON: fine')
+    const comment = w.ran.find(c => c.startsWith('gh api -X POST repos/{owner}/{repo}/issues/12/comments') && c.includes('needs a person'))!
+    expect(comment).toContain('`.github/workflows/a\\nb.yml` (matches .github/workflows/*)')
+    expect(comment).toContain('`notes/@\u200borg/team-secret.md` (matches *secret*)')
+    expect(comment).not.toContain('@org')
+    expect(comment.split('\n')).toHaveLength(2)
+    expect(w.ran).toContain('gh api -X POST repos/{owner}/{repo}/issues/12/labels -f labels[]=factory:needs-human')
+    expect(JSON.parse(w.written['/repo/.factory/queue.json']!)['12'].state).toBe('needs-human')
   })
 
   test('an issue without the factory label does not run', ON as never, async ($: Engine, on: On) => {
