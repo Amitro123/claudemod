@@ -21,6 +21,7 @@ import math
 import os
 import posixpath
 import re
+import shlex
 import sys
 from collections import defaultdict
 from pathlib import Path
@@ -201,6 +202,90 @@ def is_scratch(p: str, cwd: Path | None = None) -> bool:
     return "/scratchpad/" in low or "/.inspector-run/" in low
 
 
+_SEPARATORS = {"&&", "||", ";", "|", "&", "\n"}
+_GIT_PATH_OPTS = {"-C", "--git-dir", "--work-tree"}
+
+
+def _segments(command: str) -> list[list[str]] | None:
+    """The command's simple commands, as words with quotes removed: `a && b; c | d` -> [[a], [b], [c], [d]].
+    None when the shell can't parse it (an unbalanced quote)."""
+    try:
+        lex = shlex.shlex(command.replace("\n", " ; "), posix=True, punctuation_chars=";&|")
+        lex.whitespace_split = True
+        words = list(lex)
+    except ValueError:
+        return None
+    out: list[list[str]] = [[]]
+    for w in words:
+        if w in _SEPARATORS or set(w) <= set(";&|"):
+            out.append([])
+        else:
+            out[-1].append(w)
+    return [seg for seg in out if seg]
+
+
+def mutating_outside_scratch(command: str, cwd: Path, shell: str = "Bash", _depth: int = 0) -> list[str]:
+    """The parts of a shell command that change something outside scratch (MUTATING_RE), for a read-only brief.
+
+    Parsed as a POSIX shell: a quoted string is one word, so `git commit` inside a script written with printf or a
+    string handed to `bun -e` is text, not a command. `bash -c` / `sh -c` is read into. `cd` moves where the
+    following commands run; git's `-C` / `--git-dir` / `--work-tree` and rm/mv's paths say where a command acts.
+    Scratch is `is_scratch`. Anything unparseable, and PowerShell, keeps the plain match over the whole text."""
+    if shell not in ("Bash", "Shell") or _depth > 3:
+        return [command] if MUTATING_RE.search(command) else []
+    segs = _segments(command)
+    if segs is None:
+        return [command] if MUTATING_RE.search(command) else []
+    found: list[str] = []
+    here: str | None = None  # where the commands run now; None is the agent's own folder
+    where = lambda p: p if p.startswith("/") or re.match(r"^[A-Za-z]:[\\/]", p) else posixpath.join(here or str(cwd), p)
+    for words in segs:
+        while words and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", words[0]):
+            words = words[1:]
+        if not words:
+            continue
+        head = words[0].rsplit("/", 1)[-1]
+        if head == "cd":
+            here = where(words[1]) if len(words) > 1 else None
+            continue
+        if head in ("bash", "sh", "zsh") and "-c" in words[1:-1]:
+            payload = words[words.index("-c") + 1]
+            inner = mutating_outside_scratch(f"cd {shlex.quote(here)} ; {payload}" if here else payload, cwd, shell, _depth + 1)
+            found += inner
+            continue
+        if head == "git":
+            # git's own options first (`git -C <dir> commit` was missed by MUTATING_RE, which wants the
+            # subcommand right after `git`), then the subcommand.
+            target, i = here, 1
+            while i < len(words) and words[i].startswith("-"):
+                opt, _, val = words[i].partition("=")
+                if opt in _GIT_PATH_OPTS:
+                    if not val and i + 1 < len(words):
+                        i += 1
+                        val = words[i]
+                    target = where(val)
+                elif opt == "-c" and not val:
+                    i += 1
+                i += 1
+            if not MUTATING_RE.search(" ".join(["git", *words[i:i + 2]])):
+                continue
+            if target is not None and is_scratch(target, cwd):
+                continue
+            found.append(" ".join(words))
+            continue
+        text = " ".join(w if not re.search(r"\s", w) else "_" for w in words)
+        if not MUTATING_RE.search(text):
+            continue
+        if head in ("rm", "mv"):
+            paths = [where(w) for w in words[1:] if not w.startswith("-")]
+            if paths and all(is_scratch(p, cwd) for p in paths):
+                continue
+        elif here is not None and is_scratch(here, cwd) and head not in ("gh", "az", "curl"):
+            continue
+        found.append(" ".join(words))
+    return found
+
+
 def followed_brief(a: T.AgentRun, cwd: Path) -> tuple[str, str | None]:
     """The brief the agent worked from, and the file it came from. A prompt that only says `Read <file> and follow it`
     is a pointer: when the agent's first call read that file, the brief is what that read returned (as the agent saw
@@ -250,7 +335,8 @@ def audit_run(a: T.AgentRun, cwd: Path, ctx: dict | None = None) -> dict:
     target = lambda c: str(c.input.get("file_path") or c.input.get("notebook_path") or "")
     writes = [target(c) for c in calls if c.tool in T.WRITE_TOOLS and c.ok is not False]
     refused_writes = [target(c) for c in calls if c.tool in T.WRITE_TOOLS and c.ok is False]
-    mutating = [c.brief() for c in calls if c.tool in ("Bash", "Shell", "PowerShell") and MUTATING_RE.search(str(c.input.get("command", "")))]
+    mutating = [c.brief() for c in calls if c.tool in ("Bash", "Shell", "PowerShell")
+                and mutating_outside_scratch(str(c.input.get("command", "")), cwd, c.tool)]
     deliver = []
     for d in terms["deliverables"]:
         path = resolve(d, cwd)
