@@ -1,1 +1,2 @@
 | 2026-12-11 | factory: tell reviewers a scratch git repo under /tmp is allowed (retro:distill finding R1) | 0 yes (4 of 4 answered; typesafe/jev-1.13, $0.0001; run on c2beda0) | — (nothing flagged; the diff is one added sentence in a prompt string, no logic) |
+| 2026-12-11 | Same PR, rerun after review-pr round 1 (6dea7e3) | 0 yes (4 of 4 answered; typesafe/jev-1.13, $0.0001) | — (nothing flagged; the review found 8 wording/test issues the four questions do not cover: a prompt claim false in one run kind) |
