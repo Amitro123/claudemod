@@ -8,7 +8,9 @@ when_to_use: "The user asks for a review of a PR before it merges: 'תבדוק �
 
 ## Before you start
 
-- `<n>`, `<branch>`: the PR and its head branch: `gh api repos/<owner>/<name>/pulls/<n> --jq '.head.ref, .head.sha, .draft'`.
+- `<n>`, `<branch>`: the PR and its head branch: `gh api repos/<owner>/<name>/pulls/<n> --jq '.head.ref, .head.sha, .base.ref, .draft'`.
+- The base is `main`. A base that is another branch already merged leaves the PR's merge in a branch nothing merges
+  (#257 and #258, 2026-12-11): retarget it first (`gh api -X PATCH …/pulls/<n> -f base=main`).
 - The checkout is the review's input: the factory reviews "the change already in this checkout". Check out `<branch>`,
   confirm `git rev-parse HEAD` equals the PR's head and `git status --short` is empty. From here until the review is
   done, every other git command (another PR, an update from main) runs in a worktree under the scratchpad, never here.
@@ -26,6 +28,18 @@ when_to_use: "The user asks for a review of a PR before it merges: 'תבדוק �
    the code that it doesn't hold. A finding the skeptic refuted is left, unless the code says otherwise.
 5. **Fix** what stands, as fix-issue's steps 4-6 do: a row that fails before and passes after, the suites by their
    own exit code. A finding that predates the PR and is out of its scope goes to `docs/open-items.d/<branch>.md` (an open item, numbered at the release), not into the fix.
+   - **The class, not the example.** A finding names one form of the bug; search for the others before fixing (the
+     same expression elsewhere, the other forms of the same input: quoted, spaced, another platform's), and fix
+     them in the same commit, a row each. #271's review listed three ways to write a location and its fix covered
+     those three; the inspector found seven more the same day.
+   - **The fix gets its own look.** When the fixes are more than test rows, review the fix commit itself:
+     `mcp__factory__review` with `base` the reviewed SHA, so it reads only the fix (round 2 of #258: $0.89 against
+     $1.74 for the first round).
+   - **Nothing noted is lost.** Whatever the review leaves open goes to `docs/open-items.d/<branch>.md` in this PR,
+     with the finding's words and the record it came from: a finding the skeptic upheld that isn't fixed here, a
+     pre-merge flag read but not changed, a NOT CHECKED that touches the change. A line in the PR text or a comment
+     is not kept: #268 said "not changed here" of an unescaped tool name and nobody came back to it; #257's
+     round-1 finding no later round raised again stayed open until an inspector run.
 6. **Report** `mcp__factory__control` action `findings`, one outcome per id of step 3: `fixed` (the commit and the
    row), `not-a-bug` (why: the code, a test, a design choice), `wont-fix` (where it is tracked instead). A late copy
    of the notice arriving after this is already handled: say so in one line, change nothing.
@@ -39,6 +53,11 @@ Each merge of another PR reopens a conflict in a `CHANGELOG.md` or the premerge 
 ignores `merge=union`). Update each with `python3 <skill_root>/scripts/update_branch.py <branch>…`: it merges
 `origin/main` in a worktree, keeps both sides of those two kinds of file only, stops on any other conflict, runs the
 suites by their exit code, and pushes only when all pass.
+
+Run it on every open PR after each merge, a conflict or not: two PRs green alone can break together with no
+conflict at all (#260 and #261 each imported `reviewPrompt`; `main`'s factory tests stopped loading). After a batch
+of merges, run the suites on `main` itself, and an inspector run (`/inspector:inspect since <the sha before the
+batch>`) for the copies a fix left behind.
 
 ## Rules
 
@@ -54,6 +73,10 @@ suites by their exit code, and pushes only when all pass.
 - A branch switched for a few seconds during a review → the reviewers read the live checkout → "Before you start": other git work in worktrees only.
 - An outcome sent can't be corrected (`No review findings wait for their outcomes`) → check ids before sending.
 - `findings` names a finding the code already fixed in an earlier commit → still report it, `fixed`, with that commit.
+- The inspector found a sibling of a finding this skill had fixed → the fix covered the listed forms only → step 5,
+  the class, not the example.
+- A finding found in round 1 and not fixed was gone by the approval → later reviewers start fresh and didn't raise it
+  again → step 5, nothing noted is lost.
 
 ## Output
 

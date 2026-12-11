@@ -71,7 +71,9 @@ Each rule is marked:
   on it; reading the diff alone isn't enough. What matters is independent reasoning and evidence someone can
   run; a reviewer from another model family is welcome, not required.
 - **[review] What a reviewer didn't check stays open.** A NOT CHECKED item that touches the change is checked,
-  turned into a test, or listed in `docs/open-items.md` (a new item through `docs/open-items.d/`). The factory records its own reviewers' items in
+  turned into a test, or listed in `docs/open-items.md` (a new item through `docs/open-items.d/`). So is anything
+  else noted and not fixed: an upheld finding left for later, a pre-merge flag read but not changed. A line in the
+  PR text is not a record: nothing brings it back. The factory records its own reviewers' items in
   `.factory/not-checked.jsonl` [CI-tested], but deciding what happens to each is review.
 - **[CI] No session links.** Commit messages and PR descriptions in this public repository carry no
   `Claude-Session:` line and no `claude.ai/code/session_` link. `hygiene.yml` runs `tools/no_session_links.py` on
