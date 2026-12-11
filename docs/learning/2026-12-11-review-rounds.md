@@ -64,6 +64,17 @@ The lower bars are the checks; the higher bars are the end of the review (review
   parallel, and starting the reviewers without waiting for them, are factory features, not lessons; run them in the
   factory when asked.
 
+## What the merges taught (after the retro)
+
+Two mistakes the reviews couldn't see, because each review looked at one PR against `main`:
+
+| What happened | Why the review missed it | The lesson |
+|---|---|---|
+| #257 and #258 merged into `claude/modest-franklin-573d7h`, #256's branch, a day after #256 merged. Their code never reached `main`; #268 carried it over. #260 and #261 had the same base and were retargeted. | The review compared with `origin/main`, never with the PR's own base. | Before a review, check the PR's base (`.base.ref`) is `main`; a base that has already merged is a stacked PR left behind. |
+| #260 and #261 each imported `reviewPrompt` on another line. Git merged both without a conflict, and `factory.test.tsx` stopped loading on `main` (`test (factory)` red); #269 fixed it. | Each PR was green alone; the break exists only in their sum. | After a batch of merges, run the suites on `main` before the next merge, not only on each branch. |
+
+Both are about the batch, not the single PR. They are the "Batch and second round" section review-pr still needs.
+
 ## What to measure next time
 
 These are the points of the learning curve (README): the next retro adds its row there, from its own records.

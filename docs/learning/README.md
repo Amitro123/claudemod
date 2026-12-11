@@ -46,7 +46,7 @@ the next session's number moves.
 
 | Retro | Review findings (refuted) | Majors found by running / by reading | Seconds of checks per review | False "read-only" tags in the audit | Shared-file conflicts |
 |---|---|---|---|---|---|
-| 2026-12-11 | 21 (0) | 4 / 0 | about 228 (4.2-7.6 min with the machine shared) | 3 of 3 | 3 PRs set to conflict in `docs/open-items.md` |
+| 2026-12-11 | 21 (0), plus 2 batch faults after merge (#268, #269) | 4 / 0 | about 228 (4.2-7.6 min with the machine shared) | 3 of 3 | 3 PRs set to conflict in `docs/open-items.md` |
 | next | | | expected about 172 after #262 | expected 0 after #263 | expected 0 after #264 |
 
 The rows before 2026-12-11 weren't recorded this way. Their lessons are in the table above, and their numbers are in
