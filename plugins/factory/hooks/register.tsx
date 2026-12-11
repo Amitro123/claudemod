@@ -2,7 +2,7 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
 import type { ChecksIO, DetectedChecks } from './checks'
-import type { Blocked, Check, Extra, Finding, Outcome, Phase, Reviewer, Role, Run } from '../types'
+import type { Blocked, Check, Extra, Finding, Outcome, Phase, Review, Reviewer, Role, Run } from '../types'
 import type { DoctorItem } from './flow'
 import { buildRound, DIAGRAM, diagramSvg, pipelineLines } from './art'
 import type { Theme } from './art'
@@ -93,6 +93,8 @@ import {
   isLimitError,
   progressNote,
   resumePrompt,
+  openMajors,
+  stalledRound,
 } from './flow'
 import { KAIZEN_FILE, kaizenBlock, parseProcess, processLine, trimKaizen } from './kaizen'
 import type { ProcessRole } from './kaizen'
@@ -606,7 +608,7 @@ async function askPr($: EngineInterface, rid: string) {
   if (!r || (r.phase !== 'ready' && !escalated)) return
   const yes = escalated ? APPROVE_ANYWAY : OPEN_PR
   const lines = [
-    `The factory's change for "${titleOf(r.feature, 120)}" ${escalated ? 'was escalated by the approver' : 'was approved'}: ${r.note}`,
+    `The factory's change for "${titleOf(r.feature, 120)}" ${escalated ? (r.blocked?.on === 'escalate' && r.blocked.by === 'stall' ? 'was stopped before another builder round' : 'was escalated by the approver') : 'was approved'}: ${r.note}`,
     ...(r.stat || r.summary ? [`Changed: ${[r.stat, r.summary].filter(Boolean).join(' · ')}`] : []),
     `Branch ${r.branch}${r.recorded ? `; what each step said is in ${r.record}/` : ''}.`,
     '',
@@ -1220,7 +1222,7 @@ async function onReview($: EngineInterface, rid: string, role: Reviewer, agentId
   // Before the builder goes back over the blocker and major findings, a skeptic tries to refute them:
   // a round spent on a finding that isn't real costs a whole builder pass.
   const disputed = r.kind === 'review' ? mine.flatMap(x => x.findings.map(finding => ({ role: x.role, finding }))) : changes.flatMap(x => disputable(x.findings).map(finding => ({ role: x.role, finding })))
-  if (!skepticOn || !disputed.length) return r.kind === 'review' ? finishReview($, rid) : startBuild($, rid, openFindings(changes), [])
+  if (!skepticOn || !disputed.length) return r.kind === 'review' ? finishReview($, rid) : buildAgainUnlessStalled($, rid, changes)
   const onSecurity = disputed.some(x => x.role === 'security')
   const changedSinceReview = r.kind === 'review' && (await reviewedDiffChanged($, r))
   const next = await patch($, rid, cur => ({ ...cur, disputed, changedSinceReview, note: `a skeptic checks ${disputed.length} finding${disputed.length === 1 ? '' : 's'}`, models: { ...cur.models, skeptic: onSecurity ? 'opus' : 'sonnet' } }))
@@ -1229,7 +1231,7 @@ async function onReview($: EngineInterface, rid: string, role: Reviewer, agentId
     // failed start made: a run stopped meanwhile (spawnRole refuses a run that isn't live) stays stopped.
     const back = await patch($, rid, cur => (cur.phase === 'needs-human' && cur.blocked?.on === 'start' && cur.blocked.role === 'skeptic' ? { ...cur, phase: 'review', blocked: null } : cur))
     if (back?.phase !== 'review') return
-    return r.kind === 'review' ? finishReview($, rid) : startBuild($, rid, openFindings(changes), [])
+    return r.kind === 'review' ? finishReview($, rid) : buildAgainUnlessStalled($, rid, changes)
   }
 }
 
@@ -1274,8 +1276,48 @@ async function onSkeptic($: EngineInterface, rid: string, answer: string, why: s
   if (!after || after.phase !== 'review') return
   if (after.kind === 'review') return finishReview($, rid)
   const changes = after.reviews.filter(x => x.round === after.round && x.state === 'changes')
-  if (changes.length) return startBuild($, rid, openFindings(changes), [])
+  if (changes.length) return buildAgainUnlessStalled($, rid, changes)
   await startApprover($, rid)
+}
+
+// Another builder round for what the reviews found, unless the rounds don't converge (#259): then the
+// person decides, with the findings in front of them, instead of a round that would end the same way.
+async function buildAgainUnlessStalled($: EngineInterface, rid: string, changes: Review[]) {
+  const r = await getRun($, rid)
+  const stall = r ? stalledRound(r) : null
+  if (!r || !stall) {
+    const findings = openFindings(changes)
+    if (r) await patch($, rid, cur => ({ ...cur, sentMajors: { round: cur.round, findings: findings.filter(f => f.severity !== 'minor') } }))
+    return startBuild($, rid, findings, [])
+  }
+  const files = stall.files.map(shownPath).join(', ')
+  // No approver runs on a stall: what it would have flagged is said here, for the person to weigh.
+  const floor = await pathFloorOf($, r)
+  if (floor.record) await record($, rid, 'path rules', floor.record)
+  const gates = [
+    ...(!ranChecks(r).length ? ['No check ran, so nothing was verified by running it.'] : []),
+    ...(r.builderTests?.failing ? [`The builder reported failing tests: ${r.builderTests.text}.`] : []),
+    ...(floor.sentence ? [floor.sentence] : []),
+  ]
+  const reason = `The reviews aren't converging: round ${r.round} ended with ${stall.now} blocker or major finding${stall.now === 1 ? '' : 's'}, round ${r.round - 1} with ${stall.before}, again on ${files}. Fixing the listed findings made as many new ones, as an open-ended change does (a list of forms with always one more), so no builder round was started, and no approver ran.${gates.length ? ` ${gates.join(' ')}` : ''} Approve the PR anyway with them listed as not fixed, narrow the change with /factory rework (a closed list: what it must catch, what it must not, and the risk accepted), or /factory stop.`
+  await record($, rid, 'not converging', [reason, '', ...openMajors(r).map(({ role, finding: f }) => `[${f.severity}] ${role}: ${f.where} ${f.text}`)].join('\n'))
+  await escalate($, rid, { on: 'escalate', by: 'stall' }, reason)
+}
+
+// The person decides: by the approver's ESCALATE, or by the factory when the rounds don't converge.
+async function escalate($: EngineInterface, rid: string, blocked: Blocked & { on: 'escalate' }, reason: string) {
+  await block($, rid, blocked, reason, r => (blocked.by ? r : { ...r, steps: { ...r.steps, approver: { ...r.steps.approver, state: 'changes' } } }))
+  const r0 = await getRun($, rid)
+  await recordStats($, rid)
+  if (r0?.issue) {
+    await ghComment($, rootOf(r0), r0.issue, escalateComment(reason))
+    await ghLabel($, rootOf(r0), r0.issue, NEEDS_HUMAN_LABEL, true)
+    await setQueue($, rootOf(r0), r0.issue, 'needs-human', reason)
+    // Waiting on the person holds no slot: the next issue can start meanwhile.
+    await nextIssue($)
+  }
+  $.ui.toast('The factory needs you: Approve PR, /factory rework <what to change>, or /factory stop')
+  void askPr($, rid)
 }
 
 async function startApprover($: EngineInterface, rid: string) {
@@ -1283,6 +1325,25 @@ async function startApprover($: EngineInterface, rid: string) {
   if (!r || r.phase !== 'approve') return
   const stat = await git($, ['diff', '--stat', r.base, 'HEAD'], r.worktree)
   await spawnRole($, rid, 'approver', approvePrompt(r, stat.exitCode === 0 ? stat.stdout.trim() : ''))
+}
+
+// The path floor: a branch that touches a file of escalate_paths (CI, dependencies, secrets) is the
+// person's call, whatever the approver judged. A git failure fails closed.
+async function pathFloorOf($: EngineInterface, r: Run): Promise<{ sentence: string; record: string }> {
+  const patterns = (await configOf($, rootOf(r))).escalatePaths
+  if (!patterns.length) return { sentence: '', record: '' }
+  const names = await git($, ['diff', '--name-status', '-z', ...spanOf(r)], r.worktree)
+  if (names.exitCode !== 0) {
+    const err = tailOf(names.stderr, 1) || `exit code ${names.exitCode}`
+    return { sentence: `The factory could not list the branch's changed files (${err}), so its path rules weren't checked.`, record: `git diff --name-status failed: ${err}` }
+  }
+  const hits = escalationHits(names.stdout, patterns)
+  if (!hits.length) return { sentence: '', record: '' }
+  const shown = hits.slice(0, 10).map(h => `${shownPath(h.path)} (matches ${h.pattern})`).join(', ')
+  return {
+    sentence: `The change touches paths that always need a person (escalate_paths): ${shown}${hits.length > 10 ? `, and ${hits.length - 10} more` : ''}.`,
+    record: hits.map(h => `${shownPath(h.path)}  ${h.pattern}`).join('\n'),
+  }
 }
 
 async function onApprover($: EngineInterface, rid: string, answer: string, why: string) {
@@ -1298,26 +1359,7 @@ async function onApprover($: EngineInterface, rid: string, answer: string, why: 
   const failingTests = parsed.decision === 'APPROVE' && !unverified && !!r0?.builderTests?.failing
   // The path floor: an APPROVE over a branch that touches a file of escalate_paths (CI, dependencies,
   // secrets) is the person's call, whatever the approver judged. A git failure fails closed.
-  let pathSentence = ''
-  let pathRecord = ''
-  if (parsed.decision === 'APPROVE' && r0 !== null) {
-    const patterns = (await configOf($, rootOf(r0))).escalatePaths
-    if (patterns.length) {
-      const names = await git($, ['diff', '--name-status', '-z', ...spanOf(r0)], r0.worktree)
-      if (names.exitCode !== 0) {
-        const err = tailOf(names.stderr, 1) || `exit code ${names.exitCode}`
-        pathSentence = `The factory could not list the branch's changed files (${err}), so its path rules weren't checked.`
-        pathRecord = `git diff --name-status failed: ${err}`
-      } else {
-        const hits = escalationHits(names.stdout, patterns)
-        if (hits.length) {
-          const shown = hits.slice(0, 10).map(h => `${shownPath(h.path)} (matches ${h.pattern})`).join(', ')
-          pathSentence = `The change touches paths that always need a person (escalate_paths): ${shown}${hits.length > 10 ? `, and ${hits.length - 10} more` : ''}.`
-          pathRecord = hits.map(h => `${shownPath(h.path)}  ${h.pattern}`).join('\n')
-        }
-      }
-    }
-  }
+  const { sentence: pathSentence, record: pathRecord } = parsed.decision === 'APPROVE' && r0 !== null ? await pathFloorOf($, r0) : { sentence: '', record: '' }
   const pathFloor = !!pathSentence
   const decision = unverified || failingTests || pathFloor ? 'ESCALATE' : parsed.decision
   const approverSaid = parsed.reason ? ` (${parsed.reason})` : ''
@@ -1329,20 +1371,7 @@ async function onApprover($: EngineInterface, rid: string, answer: string, why: 
         ? `The approver would approve${approverSaid}, but ${pathSentence[0]!.toLowerCase()}${pathSentence.slice(1)} Approve the PR anyway if these changes are meant, or send it back with /factory rework.`
         : parsed.reason
   if (pathFloor) await record($, rid, 'path rules', pathRecord)
-  if (decision === 'ESCALATE') {
-    await block($, rid, { on: 'escalate' }, reason, r => ({ ...r, steps: { ...r.steps, approver: { ...r.steps.approver, state: 'changes' } } }))
-    await recordStats($, rid)
-    if (r0?.issue) {
-      await ghComment($, rootOf(r0), r0.issue, escalateComment(reason))
-      await ghLabel($, rootOf(r0), r0.issue, NEEDS_HUMAN_LABEL, true)
-      await setQueue($, rootOf(r0), r0.issue, 'needs-human', reason)
-      // Waiting on the person holds no slot: the next issue can start meanwhile.
-      await nextIssue($)
-    }
-    $.ui.toast('The factory needs you: Approve PR, /factory rework <what to change>, or /factory stop')
-    void askPr($, rid)
-    return
-  }
+  if (decision === 'ESCALATE') return escalate($, rid, { on: 'escalate' }, reason)
   // The approver is an agent: the PR, outward-facing, waits for the person unless autoPr is on.
   if (autoPr) return finish($, rid, reason, true)
   const ready = await patch($, rid, r => ({ ...moveTo(r, 'ready', `approved${reason ? `: ${reason}` : ''}. Open the PR when you're ready`), steps: { ...r.steps, approver: { ...r.steps.approver, state: 'pass' } } }))
@@ -1824,7 +1853,7 @@ async function approveNow($: EngineInterface, rid: string, goalTasks?: GoalTask[
     return 'Past the intake: the spec-writer starts.'
   }
   if (r.phase === 'ready' || (r.phase === 'needs-human' && r.blocked?.on === 'escalate')) {
-    void serial($, rid, () => finish($, rid, r.phase === 'ready' ? r.note.replace(/\. Open the PR when you're ready$/, '') : 'approved by the person over the approver', r.phase === 'ready'))
+    void serial($, rid, () => finish($, rid, r.phase === 'ready' ? r.note.replace(/\. Open the PR when you're ready$/, '') : r.blocked?.on === 'escalate' && r.blocked.by === 'stall' ? 'approved by the person after the reviews stopped converging; no approver ran' : 'approved by the person over the approver', r.phase === 'ready'))
     return forbidsPush(r.feature) ? 'Approved: the feature says not to push, so Claude gives you the commands to open the PR.' : 'Approved: Claude opens the PR.'
   }
   if (r.phase === 'needs-human') return `Nothing to approve: ${r.note} /factory retry runs that step again; /factory stop ends the run.`
@@ -1835,7 +1864,7 @@ async function approveNow($: EngineInterface, rid: string, goalTasks?: GoalTask[
 async function retryNow($: EngineInterface, rid: string): Promise<string> {
   const r = await getRun($, rid)
   if (!r || r.phase !== 'needs-human' || !r.blocked) return 'Nothing to retry.'
-  if (r.blocked.on === 'escalate') return 'The approver escalated: /factory approve opens the PR anyway, /factory stop ends the run.'
+  if (r.blocked.on === 'escalate') return `${r.blocked.by === 'stall' ? "The reviews aren't converging" : 'The approver escalated'}: /factory approve opens the PR anyway, /factory rework narrows the change, /factory stop ends the run.`
   const b = r.blocked
   void serial($, rid, async () => {
     if (b.on === 'intake' || (b.on === 'start' && b.role === 'intake')) return startIntake($, rid)
@@ -1880,7 +1909,11 @@ async function reworkNow($: EngineInterface, rid: string, said: string): Promise
     return `The intake weighs it again with your answers: ${said}`
   }
   if (r.steps.builder.state === 'wait') return 'Nothing is built yet: /factory retry runs the step that stopped.'
-  void serial($, rid, () => startBuild($, rid, [], [], said))
+  void serial($, rid, async () => {
+    // The person changed what is asked: the next round is not compared with the rounds before it (#259).
+    await patch($, rid, cur => ({ ...cur, sentMajors: undefined }))
+    await startBuild($, rid, [], [], said)
+  })
   return `Sent back to the builder: ${said}`
 }
 

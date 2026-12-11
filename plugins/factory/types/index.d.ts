@@ -41,7 +41,8 @@ export type Phase = 'intake' | 'spec' | 'plan' | 'build' | 'checks' | 'review' |
 // Why a run is at needs-human: what stopped it decides what the person can do (Approve only after an
 // ESCALATE; Retry for the rest).
 export type Blocked =
-  | { on: 'escalate' }
+  // by 'stall': the factory stopped a run whose review rounds don't converge (#259), not the approver.
+  | { on: 'escalate'; by?: 'stall' }
   // The intake said NEEDS-INFO or REJECT: the person answers (rework), overrides (approve) or stops.
   | { on: 'intake' }
   // Syncing with the latest base before the PR failed: a conflict, or the checks on the synced branch.
@@ -124,6 +125,9 @@ export type Run = {
   // positive, with why), won't fix; or refuted/downgraded by the skeptic. The main Claude reports
   // its outcomes with the control tool; each report goes to .factory/findings.jsonl too.
   ledger?: LedgerEntry[]
+  // The blocker and major findings the last builder round was sent, by review round: what the next
+  // round's are compared with, to stop rounds that don't converge (#259).
+  sentMajors?: { round: number; findings: Finding[] }
   // How the run went, for its record and the status: builder starts, the run agents' tool calls the
   // mod saw (by role), the calls its guard refused, and answers that missed a marker their prompt asks for.
   stats?: { builderStarts: number; toolCalls: Record<string, number>; guardRefused: number; formatMisses: string[]; overBudget?: string[]; baseFailed?: string[]; envFailed?: string[] }
