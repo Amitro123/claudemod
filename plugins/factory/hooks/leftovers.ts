@@ -107,4 +107,43 @@ export function leftoversBlock(text: string, ask: string, changed?: string[], ro
 }
 
 export const LEFTOVERS_ASK_PLAN = 'Weigh them: one this feature touches may belong in its scope, or in its risks. Name any it fixes.'
-export const LEFTOVERS_ASK_REVIEW = 'These are on files this change touches: say under FINDINGS any the change makes worse, and in your answer any it fixes (its line can then be deleted from the file).'
+export const LEFTOVERS_ASK_REVIEW = 'These are on files this change touches: say under FINDINGS any the change makes worse. For each one the change fixes, and you checked it does, add a line `FIXED EARLIER: <its place, exactly as the entry writes it>`: once the run is approved, the factory deletes that entry from the file.'
+
+// The places a reviewer says the change fixed, from its FIXED EARLIER: lines (cleaned as the file writes them).
+export function parseFixedEarlier(answer: string): string[] {
+  const places = [...answer.matchAll(/^[\s*_>-]*FIXED EARLIER\**:\**\s*(.+)$/gim)]
+    .map(m => oneLine(m[1]!.trim().replace(/^[`'"]+|[`'"]+$/g, '')))
+    .filter(p => p && !/^(none\.?|<.*>)$/i.test(p))
+  return [...new Set(places)]
+}
+
+// The file without the entries at these places, and without a section left with no entry. Only an entry
+// whose place is exactly one of them goes: a place written another way is left for the person.
+export function withoutFixed(text: string, places: string[]): { text: string; removed: number } {
+  if (!places.length || !text) return { text, removed: 0 }
+  const gone = new Set(places)
+  let removed = 0
+  const kept = text.split('\n').filter(line => {
+    const m = /^\s*[-*]\s+.*?`([^`]+)`/.exec(line)
+    if (m && gone.has(m[1]!.trim())) {
+      removed++
+      return false
+    }
+    return true
+  })
+  if (!removed) return { text, removed: 0 }
+  // A heading followed by nothing but blank lines up to the next heading or the end is dropped with them.
+  const out: string[] = []
+  for (let i = 0; i < kept.length; i++) {
+    if (/^##\s/.test(kept[i]!)) {
+      let j = i + 1
+      while (j < kept.length && !kept[j]!.trim()) j++
+      if (j >= kept.length || /^##\s/.test(kept[j]!)) {
+        i = j - 1
+        continue
+      }
+    }
+    out.push(kept[i]!)
+  }
+  return { text: `${out.join('\n').replace(/\s+$/, '')}\n`, removed }
+}

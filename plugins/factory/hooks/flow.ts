@@ -208,13 +208,32 @@ export function parseVerdict(answer: string): { state: 'pass' | 'changes'; findi
   // A finding may run over several lines: the indented lines under it (a list of its own included)
   // are part of it, up to a blank line, the next finding or a marker.
   let open: Finding | null = null
+  // Which FINDINGS: section each finding is in: a reviewer that writes its findings out, then closes with the
+  // format's summary, lists each twice (factory review of #274: 5 findings counted as 10).
+  let section = 0
+  const sectionOf = new Map<Finding, number>()
   for (const raw of answer.split('\n')) {
     const m = FINDING.exec(raw)
     if (m) {
       open = { severity: SEVERITY[m[1]!.toLowerCase()]!, where: m[2]!, text: m[3]!.trim() }
       findings.push(open)
+      sectionOf.set(open, section)
     } else if (open && /^\s+\S/.test(raw) && !/^\s*[A-Z][A-Z ]+:/.test(raw)) open.text = `${open.text} ${raw.trim()}`.slice(0, 1200)
-    else open = null
+    else {
+      open = null
+      if (/^[\s*_>#-]*FINDINGS\**:/i.test(raw) && findings.length) section++
+    }
+  }
+  // A finding of a later section with the severity and file of one in an earlier section is that one again, said
+  // shorter: each earlier finding takes at most one, so two findings on one file in the summary stay two.
+  const taken = new Set<Finding>()
+  for (const f of [...findings]) {
+    const k = sectionOf.get(f)!
+    const same = findings.find(e => !taken.has(e) && sectionOf.get(e)! < k && e.severity === f.severity && fileOfWhere(e.where) === fileOfWhere(f.where))
+    if (same) {
+      taken.add(same)
+      findings.splice(findings.indexOf(f), 1)
+    }
   }
   const understood = parseUnderstood(answer)
   const notChecked = parseNotChecked(answer)
