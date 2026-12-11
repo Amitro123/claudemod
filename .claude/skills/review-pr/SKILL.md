@@ -32,20 +32,23 @@ when_to_use: "The user asks for a review of a PR before it merges: 'תבדוק �
      same expression elsewhere, the other forms of the same input: quoted, spaced, another platform's), and fix
      them in the same commit, a row each. #271's review listed three ways to write a location and its fix covered
      those three; the inspector found seven more the same day.
-   - **The fix gets its own look.** When the fixes are more than test rows, review the fix commit itself:
-     `mcp__factory__review` with `base` the reviewed SHA, so it reads only the fix (round 2 of #258: $0.89 against
-     $1.74 for the first round).
    - **Nothing noted is lost.** Whatever the review leaves open goes to `docs/open-items.d/<branch>.md` in this PR,
      with the finding's words and the record it came from: a finding the skeptic upheld that isn't fixed here, a
-     pre-merge flag read but not changed, a NOT CHECKED that touches the change. A line in the PR text or a comment
+     pre-merge flag that showed a real problem left for later (a harmless flag is only its eval row), a NOT CHECKED
+     that touches the change. A line in the PR text or a comment
      is not kept: #268 said "not changed here" of an unescaped tool name and nobody came back to it; #257's
      round-1 finding no later round raised again stayed open until an inspector run.
-6. **Report** `mcp__factory__control` action `findings`, one outcome per id of step 3: `fixed` (the commit and the
+6. **Report** `mcp__factory__control` action `findings`, with `run` the review's slug (its record's folder name
+   without `.record`), one outcome per id of step 3: `fixed` (the commit and the
    row), `not-a-bug` (why: the code, a test, a design choice), `wont-fix` (where it is tracked instead). A late copy
    of the notice arriving after this is already handled: say so in one line, change nothing.
 7. **Push, then record** on the PR, as a comment: the reviewed SHA and the base; the checks; each reviewer's verdict;
    each finding and what became of it; the commit that holds the fixes, noting that the review is about the older
    commit. Mark a draft ready only now: `gh api -X POST repos/<owner>/<name>/pulls/<n>/ccr/ready_for_review`.
+8. **Offer the fix its own look.** When the fixes are more than test rows, say so and offer a review of the fix
+   commit alone (`mcp__factory__review` with `base` the reviewed SHA: round 2 of #258 cost $0.89 against $1.74 for
+   the first). Start it only on the person's yes, as the factory's notice asks, and only after step 6: `findings`
+   without `run` goes to the newest review, which would then be this one.
 
 ## After a merge
 
@@ -54,10 +57,14 @@ ignores `merge=union`). Update each with `python3 <skill_root>/scripts/update_br
 `origin/main` in a worktree, keeps both sides of those two kinds of file only, stops on any other conflict, runs the
 suites by their exit code, and pushes only when all pass.
 
-Run it on every open PR after each merge, a conflict or not: two PRs green alone can break together with no
+Run it on every open PR of this session's branches after each merge, a conflict or not (another person's PR is
+theirs to update: say it needs it): two PRs green alone can break together with no
 conflict at all (#260 and #261 each imported `reviewPrompt`; `main`'s factory tests stopped loading). After a batch
 of merges, run the suites on `main` itself, and an inspector run (`/inspector:inspect since <the sha before the
 batch>`) for the copies a fix left behind.
+
+A PR already reviewed and recorded is now past that review: say so on it in one line (the merge commit, that it only
+brought in `main`, the suites' counts), as step 7 does for a fix, or review it again.
 
 ## Rules
 

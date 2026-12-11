@@ -72,7 +72,8 @@ Each rule is marked:
   run; a reviewer from another model family is welcome, not required.
 - **[review] What a reviewer didn't check stays open.** A NOT CHECKED item that touches the change is checked,
   turned into a test, or listed in `docs/open-items.md` (a new item through `docs/open-items.d/`). So is anything
-  else noted and not fixed: an upheld finding left for later, a pre-merge flag read but not changed. A line in the
+  else noted and not fixed: an upheld finding left for later, a pre-merge flag that showed a real problem left for later (a flag read
+  and found harmless is only its eval row). A line in the
   PR text is not a record: nothing brings it back. The factory records its own reviewers' items in
   `.factory/not-checked.jsonl` [CI-tested], but deciding what happens to each is review.
 - **[CI] No session links.** Commit messages and PR descriptions in this public repository carry no
