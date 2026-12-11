@@ -317,7 +317,10 @@ export function envFailure(c: { argv: string[]; exitCode: number; said: string }
     /(?:^|\n)\s*([^\s:]+): command not found/,
     /'([^']+)' is not recognized as an internal or external command/,
   ].map(re => re.exec(said)?.[1]).find(Boolean)
-  if (tool && !/[/\\]/.test(tool) && !segments.has(tool) && !segments.has(stem(tool))) return `\`${tool}\` is not installed here`
+  // A name with a backtick or an @ would close the code span or notify someone (as shownPath guards a path), and a
+  // control, bidi or invisible character would show other than it is: not
+  // classified, the failure stays the builder's (inspector lead of 2026-12-11).
+  if (tool && !/[/\\`@]/.test(tool) && !/[\u0000-\u001f\u007f-\u009f\u00ad\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]/.test(tool) && !segments.has(tool) && !segments.has(stem(tool))) return `\`${tool}\` is not installed here`
   // 4. claude plugin test on a plugin with no hooks module.
   if (c.argv[0] === 'claude' && c.argv[1] === 'plugin' && c.argv[2] === 'test' && /no hooks module/i.test(said)) return "claude plugin test needs a hooks module this plugin doesn't have"
   return null
@@ -708,6 +711,28 @@ export function openMajors(run: Run): Array<{ role: string; finding: Finding }> 
   return run.reviews.filter(r => r.round === last && r.state === 'changes').flatMap(r => r.findings.filter(f => f.severity !== 'minor').map(finding => ({ role: r.role, finding })))
 }
 
+// The file a review location names: `a.ts:10,20`, `a.ts:L10`, `a.ts#L10`, `a.ts(10)`, a GitHub blob link, and any
+// markdown around it (`**a.ts:10**`, `[a.ts:10]`, `` `a.ts`:10 ``) all name a.ts. Only known suffixes are taken off
+// the right, so a path with a space, parentheses or brackets (`app/(auth)/page.tsx`, `pages/[id].tsx`) stays whole
+// and two files never become one (factory review of #272). A Windows drive letter's colon is kept.
+export function fileOfWhere(where: string, tree = ''): string {
+  let w = where.trim().replace(/\\/g, '/')
+  const blob = /^https?:\/\/[^/]+\/[^/]+\/[^/]+\/(?:blob|tree)\/[^/]+\/(.+)$/.exec(w)
+  if (blob) w = blob[1]!
+  const unbalanced = (open: string, close: string) => w.split(close).length > w.split(open).length
+  for (let prev = ''; prev !== w;) {
+    prev = w
+    w = w.replace(/^[`'"*]+|[`'"*]+$/g, '').replace(/[.,;:]+$/, '')
+      .replace(/(?:#L\d+(?:-L?\d+)?|\(\d+(?:,\s*\d+)?\)|(?::L?\d+(?:[:,\-–]\s*L?\d+)*))$/, '')
+    if (/^\[.*\]$|^\(.*\)$/.test(w)) w = w.slice(1, -1)
+    if (w.startsWith('[') && unbalanced(']', '[')) w = w.slice(1)
+    if (w.endsWith(']') && unbalanced('[', ']')) w = w.slice(0, -1)
+    if (w.startsWith('(') && unbalanced(')', '(')) w = w.slice(1)
+    if (w.endsWith(')') && unbalanced('(', ')')) w = w.slice(0, -1)
+  }
+  return tree && w.startsWith(tree) ? w.slice(tree.length) : w.replace(/^\.\//, '')
+}
+
 // A build run whose review rounds don't converge (#259): this round has at least as many blocker or
 // major findings as the one before, on a file that one named too. Fixing them listed has made as many
 // again, which an open-ended change (a detector list with always one more form) does every round.
@@ -721,10 +746,7 @@ export function stalledRound(run: Run): { now: number; before: number; files: st
   // One file however a reviewer wrote it: in backticks or quotes, with a trailing comma, a line,
   // column or range (- or –), absolute under the run's worktree or relative to it.
   const tree = run.worktree.replace(/\\/g, '/').replace(/\/+$/, '') + '/'
-  const fileOf = (f: Finding) => {
-    const w = f.where.trim().replace(/^[`'"]+|[`'".,;:]+$/g, '').replace(/(?::\d+)+(?:[-–]\d+)?$/, '').replace(/\\/g, '/')
-    return w.startsWith(tree) ? w.slice(tree.length) : w.replace(/^\.\//, '')
-  }
+  const fileOf = (f: Finding) => fileOfWhere(f.where, tree)
   const earlier = new Set(before.map(fileOf).filter(w => w && w !== '-'))
   const files = [...new Set(now.map(fileOf).filter(w => earlier.has(w)))]
   return files.length ? { now: now.length, before: before.length, files } : null
