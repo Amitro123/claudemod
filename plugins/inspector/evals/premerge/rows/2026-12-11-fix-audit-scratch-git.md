@@ -1,0 +1,1 @@
+| 2026-12-11 | retro: agent-audit counts a read-only break only outside scratch | 0 yes (4 of 4 answered; typesafe/jev-1.13, $0.0002; run on afff815) | — (nothing flagged; a shell-parsing rule the four questions do not cover) |
