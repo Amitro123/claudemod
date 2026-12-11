@@ -208,14 +208,51 @@ export function parseVerdict(answer: string): { state: 'pass' | 'changes'; findi
   // A finding may run over several lines: the indented lines under it (a list of its own included)
   // are part of it, up to a blank line, the next finding or a marker.
   let open: Finding | null = null
+  // Which FINDINGS: section each finding is in: a reviewer that writes its findings out, then closes with the
+  // format's summary, lists each twice (factory review of #274: 5 findings counted as 10).
+  let section = 0
+  const sectionOf = new Map<Finding, number>()
   for (const raw of answer.split('\n')) {
     const m = FINDING.exec(raw)
     if (m) {
       open = { severity: SEVERITY[m[1]!.toLowerCase()]!, where: m[2]!, text: m[3]!.trim() }
       findings.push(open)
+      sectionOf.set(open, section)
     } else if (open && /^\s+\S/.test(raw) && !/^\s*[A-Z][A-Z ]+:/.test(raw)) open.text = `${open.text} ${raw.trim()}`.slice(0, 1200)
-    else open = null
+    else {
+      open = null
+      if (/^[\s*_>#-]*FINDINGS\**:/i.test(raw) && findings.length) section++
+    }
   }
+  // A finding of a later section with the severity and file of one in an earlier section is that one again, said
+  // shorter: each earlier finding takes at most one, so two findings on one file in the summary stay two. The same
+  // place is paired first, then the same file, so a new finding listed first can't take a repeated one's match
+  // (review of #275 F1); an absolute and a relative path name one file when one ends with the other (F5).
+  const norm = (w: string) => w.trim().replace(/^[`'"*]+|[`'"*]+$/g, '').replace(/\\/g, '/')
+  const sameFile = (a: string, b: string) => {
+    const x = fileOfWhere(a)
+    const y = fileOfWhere(b)
+    return x === y || (!!x && !!y && (x.endsWith(`/${y}`) || y.endsWith(`/${x}`)))
+  }
+  const samePlace = (a: string, b: string) => {
+    const x = norm(a)
+    const y = norm(b)
+    return x === y || x.endsWith(`/${y}`) || y.endsWith(`/${x}`)
+  }
+  const taken = new Set<Finding>()
+  const drop = new Set<Finding>()
+  for (const match of [samePlace, sameFile]) {
+    for (const f of findings) {
+      if (drop.has(f)) continue
+      const k = sectionOf.get(f)!
+      const same = findings.find(e => !taken.has(e) && !drop.has(e) && e !== f && sectionOf.get(e)! < k && e.severity === f.severity && match(e.where, f.where))
+      if (same) {
+        taken.add(same)
+        drop.add(f)
+      }
+    }
+  }
+  for (const f of drop) findings.splice(findings.indexOf(f), 1)
   const understood = parseUnderstood(answer)
   const notChecked = parseNotChecked(answer)
   const said = { ...(understood ? { understood } : {}), ...(notChecked ? { notChecked } : {}) }
