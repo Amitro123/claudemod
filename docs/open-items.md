@@ -8,6 +8,7 @@ waiting on the owner.
 
 Each item says where it would go (as `/retro:distill` routes a lesson): **check**, **test**, **access**,
 **guidance**, **skill**, **model** or **no-change**. Close an item by deleting its row in the PR that closes it.
+A new item goes in `docs/open-items.d/<branch>.md` (see its README), numbered at the release.
 
 ## Planned, not built
 
