@@ -1,0 +1,2 @@
+- Added: what an approved run leaves open (findings no builder round fixed, and what its reviewers didn't check) is kept in the project, in `docs/factory/open-findings.md`, committed on the run's branch; later runs' intake, spec-writer and reviewers (for the files they touch) read it back as data.
+- Fixed: a finding sent to the builder was forgotten when the next round's reviewers didn't repeat it; they are now given every finding of the round before to check again, and a rework after a stall keeps them.
