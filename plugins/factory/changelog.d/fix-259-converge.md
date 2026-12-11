@@ -1,0 +1,2 @@
+- Fixed: review rounds that don't converge (a round with as many blocker or major findings as the one before, on a file that one named too) no longer start another builder round: the run stops for the person, with the findings, instead (#259; a run on a detector change had spent 3 rounds, about 167 minutes and $15).
+- Fixed: an approved PR's handoff lists the blocker and major findings no builder round fixed, first under "Not fixed"; before, only minor ones were listed and the open majors showed only in the status (#259).

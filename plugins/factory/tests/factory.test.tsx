@@ -409,6 +409,83 @@ describe('a run from the feature to the PR', () => {
     expect(last(w).prompt).toContain('Retry-After')
   })
 
+  // #259: review rounds that don't converge stop before another builder round, and the open majors reach the PR.
+  const THREE = { options: { skeptic: 'off', maxRounds: '3' } } as never
+  const MAJOR_AGAIN = 'VERDICT: CHANGES\nFINDINGS:\n- [major] src/mw.ts:30 a DELETE sent with wget --method is not caught'
+  test('round 2 as many majors as round 1, on the same file: the person decides, no third builder round', THREE, async ($: Engine, on: On) => {
+    const w = engine(on)
+    await toReviews($)
+    await answer($, 'a3', PASS)
+    await answer($, 'a4', CHANGES)
+    await answer($, 'a5', 'fixed')
+    await answer($, 'a6', PASS)
+    const builders = w.spawned.filter(s => s.subagentType === 'factory:builder').length
+    await answer($, 'a7', MAJOR_AGAIN)
+    const r = runOf(w)
+    expect(r.phase).toBe('needs-human')
+    expect(r.blocked).toEqual({ on: 'escalate', by: 'stall' })
+    expect(r.note).toContain("The reviews aren't converging: round 2 ended with 1 blocker or major finding, round 1 with 1, again on `src/mw.ts`")
+    expect(w.spawned.filter(s => s.subagentType === 'factory:builder').length).toBe(builders)
+    expect(w.asked.at(-1)).toMatch(/was stopped before another builder round/)
+    // Approved anyway: the PR lists the open major first under "Not fixed".
+    await command($, 'approve')
+    expect(w.sent.at(-1)).toMatch(/which no builder round fixed, first under "Not fixed"[^\n]*\n- code \[major\]: src\/mw\.ts:30 a DELETE sent with wget --method is not caught/)
+  })
+
+  test('after a stall, the person narrows the change: the next round is not compared with the earlier ones', THREE, async ($: Engine, on: On) => {
+    const w = engine(on)
+    await toReviews($)
+    await answer($, 'a3', PASS)
+    await answer($, 'a4', CHANGES)
+    await answer($, 'a5', 'fixed')
+    await answer($, 'a6', PASS)
+    await answer($, 'a7', MAJOR_AGAIN)
+    expect(runOf(w).blocked).toEqual({ on: 'escalate', by: 'stall' })
+    await command($, 'rework only the curl and wget forms; the rest is accepted risk')
+    expect(runOf(w).sentMajors).toBeUndefined()
+    expect(last(w).subagentType).toBe('factory:builder')
+  })
+
+  test('round 2 majors on another file: a third builder round, as before', THREE, async ($: Engine, on: On) => {
+    const w = engine(on)
+    await toReviews($)
+    await answer($, 'a3', PASS)
+    await answer($, 'a4', CHANGES)
+    await answer($, 'a5', 'fixed')
+    await answer($, 'a6', PASS)
+    await answer($, 'a7', 'VERDICT: CHANGES\nFINDINGS:\n- [major] src/limit.ts:8 the window never resets')
+    expect(runOf(w).phase).toBe('build')
+    expect(last(w).subagentType).toBe('factory:builder')
+  })
+
+  test('round 2 fewer majors than round 1, same file: converging, a third builder round', THREE, async ($: Engine, on: On) => {
+    const w = engine(on)
+    await toReviews($)
+    await answer($, 'a3', PASS)
+    await answer($, 'a4', 'VERDICT: CHANGES\nFINDINGS:\n- [major] src/mw.ts:12 Retry-After is in ms\n- [major] src/mw.ts:20 the header is never set')
+    await answer($, 'a5', 'fixed')
+    await answer($, 'a6', PASS)
+    await answer($, 'a7', MAJOR_AGAIN)
+    expect(runOf(w).phase).toBe('build')
+  })
+
+  test('the approver approves at the round limit over an open major: the PR lists it under "Not fixed"', { options: { skeptic: 'off' } } as never, async ($: Engine, on: On) => {
+    const w = engine(on)
+    await toReviews($)
+    await answer($, 'a3', PASS)
+    await answer($, 'a4', CHANGES)
+    await answer($, 'a5', 'fixed')
+    await answer($, 'a6', PASS)
+    await answer($, 'a7', MAJOR_AGAIN)
+    expect(last(w).subagentType).toBe('factory:approver')
+    await answer($, last(w).id, 'DECISION: APPROVE\nREASON: the rest is residual risk')
+    await command($, 'approve')
+    const pr = w.sent.at(-1)!
+    expect(pr).toMatch(/- code \[major\]: src\/mw\.ts:30 a DELETE sent with wget --method is not caught/)
+    // The round-1 major the builder fixed is not listed as open.
+    expect(pr).not.toMatch(/\[major\]: src\/mw\.ts:12/)
+  })
+
   test('work the builder left uncommitted is committed before the checks, without dependencies or credentials', async ($, on) => {
     const w = engine(on, { dirty: true })
     await toReviews($)
