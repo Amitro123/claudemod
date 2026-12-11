@@ -718,7 +718,13 @@ export function stalledRound(run: Run): { now: number; before: number; files: st
   const now = run.reviews.filter(r => r.round === run.round && r.state === 'changes').flatMap(r => r.findings.filter(f => f.severity !== 'minor'))
   const before = run.sentMajors.findings
   if (!now.length || !before.length || now.length < before.length) return null
-  const fileOf = (f: Finding) => f.where.trim().replace(/(?::\d+)+(?:-\d+)?$/, '')
+  // One file however a reviewer wrote it: in backticks or quotes, with a trailing comma, a line,
+  // column or range (- or –), absolute under the run's worktree or relative to it.
+  const tree = run.worktree.replace(/\\/g, '/').replace(/\/+$/, '') + '/'
+  const fileOf = (f: Finding) => {
+    const w = f.where.trim().replace(/^[`'"]+|[`'".,;:]+$/g, '').replace(/(?::\d+)+(?:[-–]\d+)?$/, '').replace(/\\/g, '/')
+    return w.startsWith(tree) ? w.slice(tree.length) : w.replace(/^\.\//, '')
+  }
   const earlier = new Set(before.map(fileOf).filter(w => w && w !== '-'))
   const files = [...new Set(now.map(fileOf).filter(w => earlier.has(w)))]
   return files.length ? { now: now.length, before: before.length, files } : null

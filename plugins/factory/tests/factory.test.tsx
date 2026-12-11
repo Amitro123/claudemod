@@ -8,7 +8,7 @@ import type { Run } from '../types'
 import { posix } from './support/posix'
 import { intakePrompt, linesByFile, parseIntake, reviewPlan, touchesUi } from '../hooks/intake'
 import { KAIZEN_MAX_LINES, kaizenBlock, parseProcess, PROCESS_ASK, processLine, trimKaizen } from '../hooks/kaizen'
-import { approvePrompt } from '../hooks/flow'
+import { approvePrompt, stalledRound } from '../hooks/flow'
 import { costLine, DEFAULT_CONFIG, DEFAULT_ESCALATE_PATHS, escalationHits, globMatch, parseConfig, protectedHits, shownPath } from '../hooks/config'
 import { issueFile, parsePages, parseRestIssue, parseRestIssueList, queueLines, refusal, trustedComments, type Issue } from '../hooks/issues'
 import { envFailure, parseCannotFix } from '../hooks/flow'
@@ -444,6 +444,44 @@ describe('a run from the feature to the PR', () => {
     await command($, 'rework only the curl and wget forms; the rest is accepted risk')
     expect(runOf(w).sentMajors).toBeUndefined()
     expect(last(w).subagentType).toBe('factory:builder')
+  })
+
+  test('a refuted round-2 major does not count: fewer standing majors than round 1, so a third builder round', { options: { maxRounds: '3' } } as never, async ($: Engine, on: On) => {
+    const w = engine(on)
+    await toReviews($)
+    const TWO = 'VERDICT: CHANGES\nFINDINGS:\n- [major] src/mw.ts:12 Retry-After is in ms\n- [major] src/mw.ts:20 the header is never set'
+    await answer($, 'a3', PASS)
+    await answer($, 'a4', TWO)
+    expect(last(w).subagentType).toBe('factory:skeptic')
+    await answer($, last(w).id, 'F1: STANDS src/mw.ts:12\nF2: STANDS src/mw.ts:20')
+    expect(last(w).subagentType).toBe('factory:builder')
+    await answer($, last(w).id, 'fixed')
+    const [r1, r2] = w.spawned.slice(-2)
+    await answer($, r1!.id, PASS)
+    await answer($, r2!.id, 'VERDICT: CHANGES\nFINDINGS:\n- [major] src/mw.ts:30 wget --method=DELETE is missed\n- [major] src/mw.ts:40 HTTPie is missed')
+    expect(last(w).subagentType).toBe('factory:skeptic')
+    // Without the skeptic's ruling this round would stall (2 majors, as many as round 1, same file).
+    await answer($, last(w).id, 'F1: STANDS src/mw.ts:30\nF2: REFUTED src/mw.ts:40 HTTPie is out of scope in the spec')
+    expect(runOf(w).phase).toBe('build')
+    expect(last(w).subagentType).toBe('factory:builder')
+  })
+
+  test('a stall over a workflow change says what the approver would have flagged, with the file relative', { options: { skeptic: 'off', maxRounds: '3' } } as never, async ($: Engine, on: On) => {
+    const w = engine(on, { changedFiles: ['M', '.github/workflows/ci.yml', ''].join('\0') })
+    await toReviews($)
+    await answer($, 'a3', PASS)
+    await answer($, 'a4', CHANGES)
+    await answer($, 'a5', 'fixed')
+    await answer($, 'a6', PASS)
+    // An absolute path under the worktree in round 2, a relative one in round 1: the same file.
+    await answer($, 'a7', `VERDICT: CHANGES\nFINDINGS:\n- [major] ${runOf(w).worktree}/src/mw.ts:30 a DELETE sent with wget --method is not caught`)
+    const r = runOf(w)
+    expect(r.blocked).toEqual({ on: 'escalate', by: 'stall' })
+    expect(r.note).toContain('again on `src/mw.ts`.')
+    expect(r.note).not.toContain(r.worktree)
+    expect(r.note).toContain('no approver ran. The change touches paths that always need a person (escalate_paths): `.github/workflows/ci.yml`')
+    await command($, 'approve')
+    expect(w.sent.at(-1)).toContain('approved by the person after the reviews stopped converging; no approver ran')
   })
 
   test('round 2 majors on another file: a third builder round, as before', THREE, async ($: Engine, on: On) => {
@@ -4216,4 +4254,36 @@ describe('the kaizen log (.factory/kaizen.jsonl)', () => {
     await answer($, 'a1', INTAKE('ACCEPT'))
     for (const type of ['factory:intake', 'factory:spec-writer']) expect(spawnedAs(w, type)[0]!.prompt).not.toContain('Process failures earlier factory runs')
   })
+})
+
+// #259: what counts as the same file across two rounds, and when a round stalls. Each row's reason is its name.
+describe('stalledRound: rounds that do not converge', () => {
+  const major = (where: string) => ({ severity: 'major' as const, where, text: 'x' })
+  const runWith = (sent: string[], now: string[], o: Record<string, unknown> = {}) => ({
+    kind: 'build', round: 2, worktree: '/repo/.factory/x',
+    sentMajors: { round: 1, findings: sent.map(major) },
+    reviews: [{ role: 'code', round: 2, state: 'changes', findings: now.map(major), tokens: 0, agentId: null }],
+    ...o,
+  }) as unknown as Run
+  const rows: Array<[string, string[], string[], Record<string, unknown>, string[] | null]> = [
+    ['the report: same file, same count', ['src/mw.ts:12'], ['src/mw.ts:30'], {}, ['src/mw.ts']],
+    ['more majors than before', ['src/mw.ts:12'], ['src/mw.ts:30', 'src/mw.ts:40'], {}, ['src/mw.ts']],
+    ['fewer majors: converging', ['src/mw.ts:12', 'src/mw.ts:20'], ['src/mw.ts:30'], {}, null],
+    ['another file: a new problem, not a stall', ['src/mw.ts:12'], ['src/limit.ts:8'], {}, null],
+    ['a column and a range', ['src/mw.ts:12:5'], ['src/mw.ts:30-35'], {}, ['src/mw.ts']],
+    ['an en-dash range', ['src/mw.ts:12'], ['src/mw.ts:30–35'], {}, ['src/mw.ts']],
+    ['in backticks, with a trailing comma', ['`src/mw.ts:12`'], ['src/mw.ts:30,'], {}, ['src/mw.ts']],
+    ['absolute under the worktree against relative', ['/repo/.factory/x/src/mw.ts:12'], ['./src/mw.ts:30'], {}, ['src/mw.ts']],
+    ['a Windows path', ['C:\\w\\src\\mw.ts:12'], ['C:\\w\\src\\mw.ts:30'], {}, ['C:/w/src/mw.ts']],
+    ['no file ("-") never matches', ['-'], ['-'], {}, null],
+    ['round 1: nothing to compare', ['src/mw.ts:12'], ['src/mw.ts:30'], { round: 1 }, null],
+    ['a resumed run without sentMajors', ['src/mw.ts:12'], ['src/mw.ts:30'], { sentMajors: undefined }, null],
+    ['sentMajors from an older round (a rework or a missed round)', ['src/mw.ts:12'], ['src/mw.ts:30'], { round: 3 }, null],
+    ['a review run never stalls', ['src/mw.ts:12'], ['src/mw.ts:30'], { kind: 'review' }, null],
+  ]
+  for (const [why, sent, now, o, files] of rows) {
+    test(why, () => {
+      expect(stalledRound(runWith(sent, now, o))?.files ?? null).toEqual(files)
+    })
+  }
 })
