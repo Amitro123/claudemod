@@ -15,11 +15,24 @@ export const PROCESS_ROLES: readonly ProcessRole[] = ['intake', 'builder', 'appr
 
 export const KAIZEN_FILE = '.factory/kaizen.jsonl'
 export const KAIZEN_LIMIT = 10
+// Kept on disk, well past KAIZEN_LIMIT so the file still has a history worth reading by hand; past this the
+// read-append-write on every marker (review of #260 F2) would cost more with every run ever recorded, for
+// no gain since only the last KAIZEN_LIMIT ever reach a prompt.
+export const KAIZEN_MAX_LINES = 200
+
+// The file's lines, oldest first, trimmed to the last `max` (a line with no marker, e.g. a trailing blank,
+// doesn't count against it).
+export function trimKaizen(text: string, max = KAIZEN_MAX_LINES): string {
+  const lines = text.split('\n').filter(l => l.trim())
+  return lines.length > max ? lines.slice(-max).join('\n') : lines.join('\n')
+}
 const FIELD_CAP = 300
 const BLOCK_CAP = 4000
 
-// One line: control characters and runs of whitespace become one space, trimmed, capped.
-const oneLine = (t: string) => t.replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, FIELD_CAP)
+// One line: control characters (C0/DEL and C1), zero-width and bidi override/isolate characters, and runs
+// of whitespace become one space, trimmed, capped. C1 (review of #260 F1) is not whitespace to JS's \s, so
+// without this a NEL or an RLO would survive into a quoted entry as something that reads like a new line.
+const oneLine = (t: string) => t.replace(/[\u0000-\u001f\u007f-\u009f​-‏‪-‮⁦-⁩]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, FIELD_CAP)
 const usable = (t: string) => !!t && !isNone(t) && !/^<.*>$/.test(t)
 
 // The last usable value of the key: `PROCESS:` never matches `PROCESS WHY:` (the key is followed

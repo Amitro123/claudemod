@@ -94,7 +94,7 @@ import {
   progressNote,
   resumePrompt,
 } from './flow'
-import { KAIZEN_FILE, kaizenBlock, parseProcess, processLine } from './kaizen'
+import { KAIZEN_FILE, kaizenBlock, parseProcess, processLine, trimKaizen } from './kaizen'
 import type { ProcessRole } from './kaizen'
 import { intakeNote, intakePrompt, linesByFile, parseIntake, reviewPlan, ROUTED_MODELS, touchesUi } from './intake'
 import { acceptComment, answeredSince, askComment, escalateComment, issueFeature, issueFile, LABEL, NEEDS_HUMAN_LABEL, NEEDS_INFO_LABEL, parseQueue, parseRestIssue, parseRestIssueList, queueLines, queueText, refusal, rejectComment } from './issues'
@@ -1434,7 +1434,8 @@ async function keepProcess($: EngineInterface, r: Run, role: ProcessRole, answer
     const line = processLine(r, role, note, new Date(await $.clock.now()).toISOString())
     const file = `${rootOf(r)}/${KAIZEN_FILE}`
     const before = await $.fs.read(file).then(t => String(t), () => '')
-    await $.fs.write(file, `${before}${before && !before.endsWith('\n') ? '\n' : ''}${line}\n`).catch(() => {})
+    const kept = trimKaizen(`${before}${before && !before.endsWith('\n') ? '\n' : ''}${line}`)
+    await $.fs.write(file, `${kept}\n`).catch(() => {})
     await record($, r.slug, 'process failure', `${note.text}${note.why ? `\n\nWhy it isn't a code bug: ${note.why}` : ''}`)
   } catch {
     // Keeping the note is worth less than finishing the run.
