@@ -1,0 +1,1 @@
+| 2026-12-11 | factory: check detection runs each python test once | 0 yes (4 of 4 answered; typesafe/jev-1.13, $0.0001; run on 566021c) | — (nothing flagged; a pruning rule in check detection, logic the four questions do not cover) |
