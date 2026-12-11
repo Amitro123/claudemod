@@ -1,1 +1,2 @@
 | 2026-12-11 | factory: check detection runs each python test once | 0 yes (4 of 4 answered; typesafe/jev-1.13, $0.0001; run on 566021c) | — (nothing flagged; a pruning rule in check detection, logic the four questions do not cover) |
+| 2026-12-11 | Same PR, rerun after review-pr round 1 (3737c0d) | 0 yes (4 of 4 answered; typesafe/jev-1.13, $0.0003) | — (nothing flagged; the review found a fail-open the four questions missed: a dropped acceptance check while the round stays green) |
