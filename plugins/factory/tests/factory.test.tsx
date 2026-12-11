@@ -3,7 +3,7 @@ import type { Engine } from 'claude-code/testing'
 import type { On } from 'claude-code'
 
 import { applyRulings, changedOf, diffLines, forbiddenCommand, forbiddenInReview, forbiddenTool, routeReview } from '../hooks/route'
-import { buildPrompt, extrasFrom, ledgerOf, LENSES, outcomesLine, prCommands, prMergeCommand, prPrompt, prRepoOf, resumeState, safeForIssue, SESSION_LINK_FILTER, SQUELCHED_FILTER_BRANCH, sessionLinkCommits, shq, skepticPrompt } from '../hooks/flow'
+import { buildPrompt, newReview, reviewPrompt, extrasFrom, ledgerOf, LENSES, outcomesLine, prCommands, prMergeCommand, prPrompt, prRepoOf, resumeState, safeForIssue, SESSION_LINK_FILTER, SQUELCHED_FILTER_BRANCH, sessionLinkCommits, shq, skepticPrompt } from '../hooks/flow'
 import type { Run } from '../types'
 import { posix } from './support/posix'
 import { intakePrompt, linesByFile, parseIntake, reviewPlan, touchesUi } from '../hooks/intake'
@@ -2600,6 +2600,28 @@ describe("the agents don't need git or a shell chain (what the first real run's 
     await answer($, 'a4', CHANGES)
     expect(last(w).subagentType).toBe('factory:skeptic')
     expect(last(w).prompt).toContain(`The whole diff is in ${file}`)
+  })
+
+  // The scratch-input line says only what each run kind's guard does (review-pr of #261: F1-F7). A review
+  // run's guard (forbiddenInReview) refuses git add/commit/merge anywhere; a feature run's (forbiddenCommand) doesn't.
+  test("a review run's reviewer: mkdir first, add/commit/merge refused, a clone for history; the guard agrees", () => {
+    const review = reviewPrompt(newReview('x', 0, 'def999', '/repo', 'x'), 'code', '')
+    expect(review).toContain('`mkdir /tmp/x` first')
+    expect(review).toContain('git add, commit and merge are refused in a review, wherever they point')
+    expect(review).toContain('`git clone <the checkout> /tmp/x`')
+    expect(review).not.toMatch(/can't be built/)
+    for (const c of ['mkdir /tmp/x', "printf 'a' > /tmp/x/file", 'git init /tmp/x', 'git clone /repo /tmp/x']) expect(forbiddenInReview(c)).toBe('')
+    for (const c of ['git add /tmp/x/a', 'git -C /tmp/x commit -m m', 'git --git-dir=/tmp/x/.git merge y']) expect(forbiddenInReview(c)).not.toBe('')
+  })
+
+  test("a feature run's reviewer: a scratch repo with commits is allowed under /tmp, and nothing claims a refusal", async ($, on) => {
+    const w = engine(on)
+    await toReviews($)
+    const review = w.spawned.find(s => s.subagentType === 'factory:code-reviewer')!.prompt
+    expect(review).toContain('`mkdir /tmp/x` first')
+    expect(review).toContain('a scratch git repo there, commits included')
+    expect(review).not.toMatch(/refused in a review|can't be built/)
+    expect(forbiddenCommand('git -C /tmp/x commit -m m')).toBe('')
   })
 
   test("the approver is told the checks are the factory's own run, covering a reviewer who couldn't run them", async ($, on) => {

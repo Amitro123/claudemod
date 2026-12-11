@@ -548,6 +548,14 @@ export const couldNotStart = (err: unknown) => !/time(d)?\s*out(?!ms)/i.test(Str
 export const ranChecks = (run: Pick<Run, 'checks'>) => run.checks.filter(c => !c.isMissing)
 const checkWord = (c: Check) => (c.isSkipped ? 'skipped by the person, not run' : c.why ? `not run (${c.why})` : c.isMissing ? 'not installed, not run' : c.ok ? 'passed' : c.envWhy ? `FAILED for a reason outside the change (${c.envWhy}), not sent to the builder` : c.failsOnBase ? 'FAILED, with the same failure output on the base commit (an old failure, not this change)' : 'FAILED')
 
+// Where a reviewer may build a scratch input, in each run kind's own terms (review-pr of #261): a review run's
+// guard (forbiddenInReview) refuses git add/commit/merge wherever they point; a feature run's doesn't.
+const SCRATCH_LINE = (run: Run) =>
+  'A scratch input may be built under /tmp, one plain command per Bash call, each path absolute: `mkdir /tmp/x` first, then `printf \'...\' > /tmp/x/file` or `git init /tmp/x`. ' +
+  (run.kind === 'review'
+    ? 'git add, commit and merge are refused in a review, wherever they point; for a repository with history, `git clone <the checkout> /tmp/x` is allowed. A check you still can\'t build goes under NOT CHECKED.'
+    : 'Build a scratch git repo there, commits included, when the check needs history; never write in the checkout.')
+
 export function reviewPrompt(run: Run, role: Reviewer, stat: string): string {
   return [
     `Review the change for: ${run.feature}`,
@@ -565,7 +573,7 @@ export function reviewPrompt(run: Run, role: Reviewer, stat: string): string {
     ...(!ranChecks(run).length && run.checksNote ? [`No checks ran for this change: ${run.checksNote} Nothing was verified by running it, so weigh the tests you read accordingly.`] : []),
     `Start from the diff${run.kind === 'review' ? '' : ` and the spec's "Code map"`}. Read a changed file whole when it is short (under about 400 lines), else around the changed lines; search before reading anything else.`,
     'Check every API field, input or type the change, or an acceptance criterion, relies on against its real definition (search for it and read the definition), not against the spec\'s wording: a criterion built on a field that doesn\'t exist is a blocker, and a test that only feeds a made-up fixture doesn\'t prove it.',
-    'Where the change reads another program\'s output (git, gh, az, a CLI, a file format or a log), name the settings and versions that change that output (the user\'s git config such as diff.noprefix or log.showRoot, color, locale, an older version, an unusual shape such as an octopus merge or a cut-off value) and check the code holds under each, with a scratch input if you can build one; one you couldn\'t check goes under NOT CHECKED. A parser that only works on the default output is a finding.',
+    'Where the change reads another program\'s output (git, gh, az, a CLI, a file format or a log), name the settings and versions that change that output (the user\'s git config such as diff.noprefix or log.showRoot, color, locale, an older version, an unusual shape such as an octopus merge or a cut-off value) and check the code holds under each, with a scratch input if you can build one; one you couldn\'t check goes under NOT CHECKED. A parser that only works on the default output is a finding. ' + SCRATCH_LINE(run),
     ...(run.route?.focus.length ? ['What this diff calls for (from its files and lines, checked by the factory): look at each of these closely.', ...run.route.focus.map(f => `- ${f}`)] : []),
     ...(isExtra(role) ? [`You are the ${role} reviewer: look at ${run.extras?.find(e => e.name === role)?.focus ?? role}.`] : []),
     RULES_LINE,
