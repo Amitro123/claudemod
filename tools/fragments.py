@@ -229,8 +229,9 @@ def check(repo: Path, base: str, head: str, title: str = "") -> list[str]:
             problems.append(f"{OPEN_ITEMS}:{n}: a new open item added to the file; put it in {OPEN_ITEMS_D}/<branch>.md "
                             "under its `## <section>` heading, unnumbered")
     # A fragment the release couldn't place fails here, not at the release (#264 review, F3).
-    frags = [p for p in _git(repo, "diff", "--name-only", "--diff-filter=AM", f"{base}...{head}", "--", f"{OPEN_ITEMS_D}/*.md").split()
-             if not p.endswith("/README.md")]
+    # -z: a name git would quote (non-ASCII) or that has a space comes whole (inspector lead of 2026-12-11).
+    frags = [p for p in _git(repo, "diff", "--name-only", "-z", "--diff-filter=AM", f"{base}...{head}", "--", f"{OPEN_ITEMS_D}/*.md").split("\0")
+             if p and not p.endswith("/README.md")]
     if frags:
         try:
             sections = _sections(_git(repo, "show", f"{head}:{OPEN_ITEMS}").splitlines())
@@ -241,7 +242,7 @@ def check(repo: Path, base: str, head: str, title: str = "") -> list[str]:
                 _parse_open_items(_git(repo, "show", f"{head}:{p}"), sections, p)
             except FragmentError as e:
                 problems.append(str(e))
-    changed = _git(repo, "diff", "--name-only", f"{base}...{head}", "--", "plugins/*/CHANGELOG.md").split()
+    changed = [p for p in _git(repo, "diff", "--name-only", "-z", f"{base}...{head}", "--", "plugins/*/CHANGELOG.md").split("\0") if p]
     for path in changed:
         try:
             span = _unreleased_span(_git(repo, "show", f"{head}:{path}"))

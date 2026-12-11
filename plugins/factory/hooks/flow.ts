@@ -317,7 +317,9 @@ export function envFailure(c: { argv: string[]; exitCode: number; said: string }
     /(?:^|\n)\s*([^\s:]+): command not found/,
     /'([^']+)' is not recognized as an internal or external command/,
   ].map(re => re.exec(said)?.[1]).find(Boolean)
-  if (tool && !/[/\\]/.test(tool) && !segments.has(tool) && !segments.has(stem(tool))) return `\`${tool}\` is not installed here`
+  // A name with a backtick or an @ would close the code span or notify someone (as shownPath guards a path): not
+  // classified, the failure stays the builder's (inspector lead of 2026-12-11).
+  if (tool && !/[/\\`@]/.test(tool) && !/[\u0000-\u001f\u007f]/.test(tool) && !segments.has(tool) && !segments.has(stem(tool))) return `\`${tool}\` is not installed here`
   // 4. claude plugin test on a plugin with no hooks module.
   if (c.argv[0] === 'claude' && c.argv[1] === 'plugin' && c.argv[2] === 'test' && /no hooks module/i.test(said)) return "claude plugin test needs a hooks module this plugin doesn't have"
   return null
@@ -722,7 +724,10 @@ export function stalledRound(run: Run): { now: number; before: number; files: st
   // column or range (- or –), absolute under the run's worktree or relative to it.
   const tree = run.worktree.replace(/\\/g, '/').replace(/\/+$/, '') + '/'
   const fileOf = (f: Finding) => {
-    const w = f.where.trim().replace(/^[`'"]+|[`'".,;:]+$/g, '').replace(/(?::\d+)+(?:[-–]\d+)?$/, '').replace(/\\/g, '/')
+    // The path, as far as the first line or anchor mark: `a.ts:10,20`, `a.ts:L10`, `a.ts#L10`, `a.ts(10)`, and any
+    // markdown around it (`**a.ts:10**`, `[a.ts:10]`) all name a.ts (inspector lead of 2026-12-11). A Windows drive
+    // letter's colon is kept.
+    const w = f.where.trim().replace(/^[`'"*[(]+/, '').replace(/\\/g, '/').replace(/^((?:[A-Za-z]:)?[^:#(\s`'"*\],;]+).*$/, '$1')
     return w.startsWith(tree) ? w.slice(tree.length) : w.replace(/^\.\//, '')
   }
   const earlier = new Set(before.map(fileOf).filter(w => w && w !== '-'))

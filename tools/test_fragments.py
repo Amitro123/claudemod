@@ -326,6 +326,16 @@ def test_check_refuses_a_fragment_the_release_could_not_place(open_repo, fragmen
     assert F.check(open_repo, "main", "pr", "fix: x"), why
 
 
+@pytest.mark.parametrize("name,why", [
+    ("תיקון.md", "a non-ASCII name, which git quotes in --name-only output"),
+    ("b d.md", "a name with a space, which split() cut in two"),
+])
+def test_check_passes_a_fragment_whatever_its_name(open_repo, name, why):
+    """Inspector lead of 2026-12-11: check read the PR's fragment names from git's quoted, space-split output."""
+    branch(open_repo, "pr", {F.OPEN_ITEMS_D + "/" + name: "## Planned, not built\n\n| | x | test | w | n |\n"})
+    assert F.check(open_repo, "main", "pr", "fix: x") == [], why
+
+
 def test_check_passes_an_open_item_fragment(open_repo):
     branch(open_repo, "pr", {F.OPEN_ITEMS_D + "/pr.md": "## Planned, not built\n\n| | x | test | w | n |\n"})
     assert F.check(open_repo, "main", "pr", "fix: x") == []
