@@ -1,0 +1,1 @@
+| 2026-12-11 | factory: tell reviewers a scratch git repo under /tmp is allowed (retro:distill finding R1) | 0 yes (4 of 4 answered; typesafe/jev-1.13, $0.0001; run on c2beda0) | — (nothing flagged; the diff is one added sentence in a prompt string, no logic) |
