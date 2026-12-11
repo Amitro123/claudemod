@@ -2429,6 +2429,17 @@ describe("the agents don't need git or a shell chain (what the first real run's 
     expect(last(w).prompt).toContain(`The whole diff is in ${file}`)
   })
 
+  test("a reviewer's scratch-input line doesn't invite what SHELL_LINE or the guard refuse (review of #261 F1-F3)", async ($, on) => {
+    const w = engine(on)
+    await toReviews($)
+    const review = w.spawned.find(s => s.subagentType === 'factory:code-reviewer')!.prompt
+    expect(review).toMatch(/no cd, no git -C/)
+    expect(review).not.toMatch(/cd there/)
+    expect(review).not.toMatch(/\bprobe\b/)
+    expect(review).toContain('by its absolute path under /tmp')
+    expect(review).toMatch(/a scratch repo with real commits can't be built this way/)
+  })
+
   test("the approver is told the checks are the factory's own run, covering a reviewer who couldn't run them", async ($, on) => {
     const w = engine(on)
     await toReviews($)
