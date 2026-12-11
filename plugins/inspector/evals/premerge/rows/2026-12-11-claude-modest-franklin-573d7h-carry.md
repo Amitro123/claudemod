@@ -1,0 +1,1 @@
+| 2026-12-11 | factory: bring #257 and #258 to main (they merged into #256's branch after #256 merged) | untrusted-input (4 of 4 answered, 1 yes; typesafe/jev-1.13, $0.0018; run on 00a90c8) | not changed here: #258's paths were escaped in its review (shownPath); #257's tool name from check output goes into a code span unescaped, minor, noted in the PR for #257's follow-up |

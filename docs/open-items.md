@@ -8,6 +8,7 @@ waiting on the owner.
 
 Each item says where it would go (as `/retro:distill` routes a lesson): **check**, **test**, **access**,
 **guidance**, **skill**, **model** or **no-change**. Close an item by deleting its row in the PR that closes it.
+A new item goes in `docs/open-items.d/<branch>.md` (see its README), numbered at the release.
 
 ## Planned, not built
 
@@ -22,6 +23,9 @@ Each item says where it would go (as `/retro:distill` routes a lesson): **check*
 | 18 | A credential split by a shell quote splice | no-change or test (retro, inspector) | In `python3 -c '... ["curl", "-u", "alice:pa'"'"'ss"] ...'` the shell writes a `'` as `'"'"'`; the argument-list rule sees a value `"alice:pa'"` and the rest after it shows. Seen in the real-input run of the PR that closed item 13, on a planted value. | Decide whether shell-level unquoting is in scope for a text masker; if so, a row in both tables. |
 | 19 | `inspector.yml` does not run when only factory's eval runner changes | check (CI wiring) | `plugins/factory/evals/run-all.sh` now calls inspector's `check_eval_output.py`, and its regression tests (`plugins/inspector/tests/test_factory_run_all.py`) are in inspector's suite, but `inspector.yml`'s `paths:` filter has no `plugins/factory/evals/**`. A PR that touches only the factory script would not run them. | Add `plugins/factory/evals/**` to the filter's `paths:` (push and pull_request). |
 | 20 | `regression-evals.yml`'s inline eval loops look fail-open | test (CI wiring) | Its factory loop (`:101-117`) and inspector loop (`:48-63`) run `if ! claude … \| tee` with no `pipefail` and no completeness check, the shape #226 and the factory `run-all.sh` fix closed in the scripts. Found while porting #226 to factory; not reproduced. | Reproduce with a stub `claude`, then add `set -o pipefail` and a `check_eval_output.py` call per case, or call the run-all scripts. |
+| 22 | A build run can write outside its own worktree to turn off the escalate_paths floor it is being judged by (#258 review F2/F4) | access (factory guard) | The floor re-reads `<root>/.factory/config.json` fresh each time the approver answers (`register.tsx`), one folder above the run's own worktree at `<root>/.factory/<slug>`. Build runs have no guard on where Write, Edit or Bash may write — only push/publish/deploy and `rm` outside the worktree are forbidden (`forbiddenOf`, `route.ts`). A prompt-injected builder could write `../config.json` with `escalate_paths: []` and disable the floor for its own run; `protectedPaths` has the same gap already, predating this change. Needs prompt injection to trigger, so left as a floor gap rather than blocking #258. | Guard build-run writes to paths outside the run's own worktree (the review-run guard already blocks Edit/Write there entirely), or capture the config's content/hash at run start and refuse a run whose active config changed mid-run; a test with a builder step that tries `../config.json` or `../../config.json`. |
+| 23 | The factory's `.factory/*.jsonl` writers can lose lines (review-pr of #260, F3) | test (factory) | `keepProcess` (kaizen.jsonl), and the findings and not-checked writers beside it in `register.tsx`, read the whole file, add a line and write it back with awaits between and no lock: two runs at once (`Runs at once`, plugin.json) finishing together drop one line. Any read error, not only a missing file, reads as empty, so the write would replace the file with one line (whether the engine's `fs.read` can fail for an existing file is unverified). | An append primitive in the engine, or a per-file queue in `register.tsx`, for all three writers; and write only when the read succeeded or the file is missing. A test engine whose `fs.read` rejects for an existing file settles the second half. |
+| 24 | A spec check cut by the check cap isn't re-admitted when duplicates are dropped (review-pr of #262, F4) | test (factory) | `add` in `checks.ts` stops at `MAX_CHECKS` (30) as it goes, and `dropCoveredPytest` runs after it, so a spec command cut by the cap stays cut even when a drop frees a slot. The cap cut spec commands before #262 too; it matters only with close to 30 checks. | Apply the cap after the drop, with a row at 30 checks plus a covered duplicate. |
 
 ## Not checked: needs a machine or a setup this environment doesn't have
 
@@ -57,3 +61,5 @@ Each item says where it would go (as `/retro:distill` routes a lesson): **check*
 
 - The factory's fixes load in a new session only; until then the session runs 0.27.0.
 - A temporary `gh` wrapper was installed in that cloud session (`/root/.local/bin/gh`) while GitHub's GraphQL API was refused there. It lives only in that container, and isn't needed once factory 0.28.0 is loaded.
+
+<!-- highest item number given: 24 -->

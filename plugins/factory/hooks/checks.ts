@@ -284,6 +284,8 @@ export async function detectProjectChecks(io: ChecksIO, root: string, opts: Dete
 
     const detected: string[][] = []
     let rootHasFactory = false
+    // What the scan listed, folder by folder: the names, for dropCoveredPytest.
+    const scanned = new Map<string, string[]>()
     {
       // Which directories: the root, one level down, the touched ones; python tests are found deeper.
       const touchedDirs = new Set<string>()
@@ -338,6 +340,7 @@ export async function detectProjectChecks(io: ChecksIO, root: string, opts: Dete
       let rootPython = false
       for (const [dir, entries] of listings) {
         const names = entries.map(e => e.name)
+        scanned.set(dir, names)
         const isRoot = dir === ''
         const depth = isRoot ? 0 : dir.split('/').length
         const pyTests = names.some(n => PY_TEST_FILE.test(n))
@@ -364,8 +367,8 @@ export async function detectProjectChecks(io: ChecksIO, root: string, opts: Dete
           continue
         }
         if (isRoot && got.python) rootPython = true
-        // The root's pytest already collects every subdirectory.
-        detected.push(...got.checks.filter(c => !(c[0] === 'python' && !isRoot && rootPython)))
+        // A root pytest that collects this folder too is dropped later, with the others (dropCoveredPytest).
+        detected.push(...got.checks)
         if (got.python && !isRoot) pythonTop.add(dir.split('/')[0]!)
       }
       if (!rootPython) {
@@ -423,8 +426,100 @@ export async function detectProjectChecks(io: ChecksIO, root: string, opts: Dete
         warnings.push(`the spec's commands could not be read: ${msg(e)}`)
       }
     }
+    await dropCoveredPytest(checks, sources, scanned, read, abs)
   } catch (e) {
     warnings.push(`check detection failed: ${msg(e)}`)
   }
   return finish()
+}
+
+// A plain pytest of a folder (`python -m pytest -q <dir>`, no other argument): its folder, '' for the root.
+const plainPytestDir = (argv: string[]) =>
+  (argv[0] === 'python' || argv[0] === 'python3') && argv[1] === '-m' && argv[2] === 'pytest' && argv[3] === '-q' && argv.length <= 5
+    ? (argv[4] ?? '').replace(/^\.\/|\/+$/g, '').replace(/^\.$/, '')
+    : null
+
+// Each python test runs once (review-pr of #262 for the conditions). A detected or spec pytest of a folder goes
+// only when a plain pytest of an ancestor (or the root), from detection, the spec or checks.json, provably
+// collects the same tests with the same config:
+// - every folder from the root down to it was listed by the scan (else its files are unknown);
+// - no folder below the ancestor, down to and including it, has a pytest config of its own (pytest.ini, or a
+//   pyproject.toml / setup.cfg / tox.ini naming pytest or unread): the child's run would use that one, the
+//   ancestor's run its own;
+// - no config at or above the ancestor narrows what a run from there collects (testpaths, which a run with
+//   no folder uses, norecursedirs, --ignore, --deselect), or can't be read;
+// - no conftest.py from the root down to its parent sets collect_ignore or pytest_ignore_collect, or can't be read.
+// Anything unsure keeps the command: running a test twice costs time, not running it costs the check.
+// checks.json and the checks option are never dropped.
+const PYTEST_CONFIGS = ['pytest.ini', 'pyproject.toml', 'setup.cfg', 'tox.ini']
+const NARROWS = /testpaths|norecursedirs|--ignore|--deselect/i
+const CONFTEST_NARROWS = /collect_ignore|pytest_ignore_collect/
+async function dropCoveredPytest(
+  checks: string[][],
+  sources: Record<string, string>,
+  scanned: Map<string, string[]>,
+  read: (path: string) => Promise<string | null>,
+  abs: (dir: string) => string,
+) {
+  const droppable = (key: string) => sources[key] === 'detected' || sources[key] === 'spec'
+  const entries = checks.map(c => ({ key: c.join(' '), dir: plainPytestDir(c) }))
+  const ancestors = entries.filter(e => e.dir !== null && (droppable(e.key) || sources[e.key] === 'file')).map(e => e.dir!)
+  if (entries.filter(e => e.dir !== null && droppable(e.key)).length === 0 || ancestors.length < 2) return
+  const texts = new Map<string, string | null>()
+  const text = async (dir: string, name: string) => {
+    const path = `${abs(dir)}/${name}`
+    if (!texts.has(path)) texts.set(path, await read(path))
+    return texts.get(path)!
+  }
+  const has = (dir: string, name: string) => scanned.get(dir)?.includes(name) ?? false
+  const ownConfig = async (dir: string) => {
+    if (has(dir, 'pytest.ini')) return true
+    for (const n of PYTEST_CONFIGS.slice(1)) {
+      if (!has(dir, n)) continue
+      const t = await text(dir, n)
+      if (t === null || /pytest/i.test(t)) return true
+    }
+    return false
+  }
+  const narrows = async (dir: string) => {
+    for (const n of PYTEST_CONFIGS) {
+      if (!has(dir, n)) continue
+      const t = await text(dir, n)
+      if (t === null || (n === 'pytest.ini' || /pytest/i.test(t)) && NARROWS.test(t)) return true
+    }
+    return false
+  }
+  const conftestNarrows = async (dir: string) => {
+    if (!has(dir, 'conftest.py')) return false
+    const t = await text(dir, 'conftest.py')
+    return t === null || CONFTEST_NARROWS.test(t)
+  }
+  // '' and each folder down to dir: 'a/b/c' -> ['', 'a', 'a/b', 'a/b/c'].
+  const chain = (dir: string) => ['', ...dir.split('/').map((_, i, p) => p.slice(0, i + 1).join('/'))]
+  const coveredBy = async (dir: string, a: string) => {
+    const path = chain(dir)
+    if (!path.every(f => scanned.has(f))) return false
+    const at = path.indexOf(a)
+    for (const f of path.slice(at + 1)) if (await ownConfig(f)) return false
+    for (const f of path.slice(0, at + 1)) if (await narrows(f)) return false
+    for (const f of path.slice(0, -1)) if (await conftestNarrows(f)) return false
+    return true
+  }
+  const drop = new Set<string>()
+  for (const e of entries) {
+    if (e.dir === null || e.dir === '' || !droppable(e.key)) continue
+    for (const a of ancestors) {
+      if (a === e.dir || !(a === '' || e.dir.startsWith(`${a}/`))) continue
+      if (await coveredBy(e.dir, a)) {
+        drop.add(e.key)
+        break
+      }
+    }
+  }
+  for (let i = checks.length - 1; i >= 0; i--) {
+    const key = checks[i]!.join(' ')
+    if (!drop.has(key)) continue
+    checks.splice(i, 1)
+    delete sources[key]
+  }
 }
