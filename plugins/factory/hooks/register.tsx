@@ -97,7 +97,7 @@ import {
   openMajors,
   stalledRound,
 } from './flow'
-import { carriedBlock, carriedOf, LEFTOVERS_ASK_PLAN, LEFTOVERS_ASK_REVIEW, LEFTOVERS_FILE, leftoversBlock, leftoversDoc, leftoversOf, parseFixedEarlier, withoutFixed } from './leftovers'
+import { carriedBlock, carriedOf, LEFTOVERS_ASK_PLAN, LEFTOVERS_ASK_REVIEW, LEFTOVERS_FILE, leftoversBlock, leftoversDoc, leftoversOf, onChanged, parseFixedEarlier, withoutFixed } from './leftovers'
 import { KAIZEN_FILE, kaizenBlock, parseProcess, processLine, trimKaizen } from './kaizen'
 import type { ProcessRole } from './kaizen'
 import { intakeNote, intakePrompt, linesByFile, parseIntake, reviewPlan, ROUTED_MODELS, touchesUi } from './intake'
@@ -1488,7 +1488,7 @@ async function keepLeftovers($: EngineInterface, r: Run): Promise<{ kept: number
   // Only on a file the change touches: the entries the reviewers were shown, none other.
   const names = await git($, ['diff', '--name-only', '-z', r.base, 'HEAD'], r.worktree)
   const touched = names.exitCode === 0 ? names.stdout.split('\0').filter(Boolean) : []
-  const fixed = [...new Set(r.reviews.flatMap(x => x.fixedEarlier ?? []))].filter(p => touched.includes(fileOfWhere(p, r.worktree.replace(/\\/g, '/').replace(/\/+$/, '') + '/')))
+  const fixed = [...new Set(r.reviews.flatMap(x => x.fixedEarlier ?? []))].filter(p => onChanged(p, touched, [r.worktree, rootOf(r)]))
   const file = `${r.worktree}/${LEFTOVERS_FILE}`
   const before = await $.fs.read(file).then(t => String(t), () => '')
   const pruned = withoutFixed(before, fixed)
@@ -1507,6 +1507,7 @@ async function keepLeftovers($: EngineInterface, r: Run): Promise<{ kept: number
   }
   const what = [items.length ? `${items.length} item${items.length === 1 ? '' : 's'} kept` : '', pruned.removed ? `${pruned.removed} fixed entr${pruned.removed === 1 ? 'y' : 'ies'} deleted` : ''].filter(Boolean).join(', ')
   await record($, r.slug, 'left open', done ? `${what} in ${LEFTOVERS_FILE}, committed on ${r.branch}.` : `Could not change ${LEFTOVERS_FILE}: ${out ? tailOf(`${out.stdout}\n${out.stderr}`, 2) : 'the file could not be written'}.`)
+  if (pruned.ambiguous.length) await record($, r.slug, 'left open', `Not deleted, more than one entry at the place: ${pruned.ambiguous.join(', ')}. The person picks which.`)
   if (!done) $.ui.toast(`Factory: the open findings could not be committed to ${LEFTOVERS_FILE}; they are in the PR prompt only.`)
   return done ? { kept: items.length, removed: pruned.removed } : { kept: 0, removed: 0 }
 }

@@ -225,16 +225,34 @@ export function parseVerdict(answer: string): { state: 'pass' | 'changes'; findi
     }
   }
   // A finding of a later section with the severity and file of one in an earlier section is that one again, said
-  // shorter: each earlier finding takes at most one, so two findings on one file in the summary stay two.
+  // shorter: each earlier finding takes at most one, so two findings on one file in the summary stay two. The same
+  // place is paired first, then the same file, so a new finding listed first can't take a repeated one's match
+  // (review of #275 F1); an absolute and a relative path name one file when one ends with the other (F5).
+  const norm = (w: string) => w.trim().replace(/^[`'"*]+|[`'"*]+$/g, '').replace(/\\/g, '/')
+  const sameFile = (a: string, b: string) => {
+    const x = fileOfWhere(a)
+    const y = fileOfWhere(b)
+    return x === y || (!!x && !!y && (x.endsWith(`/${y}`) || y.endsWith(`/${x}`)))
+  }
+  const samePlace = (a: string, b: string) => {
+    const x = norm(a)
+    const y = norm(b)
+    return x === y || x.endsWith(`/${y}`) || y.endsWith(`/${x}`)
+  }
   const taken = new Set<Finding>()
-  for (const f of [...findings]) {
-    const k = sectionOf.get(f)!
-    const same = findings.find(e => !taken.has(e) && sectionOf.get(e)! < k && e.severity === f.severity && fileOfWhere(e.where) === fileOfWhere(f.where))
-    if (same) {
-      taken.add(same)
-      findings.splice(findings.indexOf(f), 1)
+  const drop = new Set<Finding>()
+  for (const match of [samePlace, sameFile]) {
+    for (const f of findings) {
+      if (drop.has(f)) continue
+      const k = sectionOf.get(f)!
+      const same = findings.find(e => !taken.has(e) && !drop.has(e) && e !== f && sectionOf.get(e)! < k && e.severity === f.severity && match(e.where, f.where))
+      if (same) {
+        taken.add(same)
+        drop.add(f)
+      }
     }
   }
+  for (const f of drop) findings.splice(findings.indexOf(f), 1)
   const understood = parseUnderstood(answer)
   const notChecked = parseNotChecked(answer)
   const said = { ...(understood ? { understood } : {}), ...(notChecked ? { notChecked } : {}) }
