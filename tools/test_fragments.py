@@ -233,6 +233,12 @@ def test_collate_numbers_open_items_after_the_highest_and_places_them_in_their_s
     ("| | no heading | test | w | n |\n", "a row before any section heading"),
     ("## Someday\n\n| | x | test | w | n |\n", "a section the file doesn't have"),
     ("## Housekeeping\n\n| | x | test | w | n |\n", "a section with no table"),
+    # Review of #264, F1: collate numbers each row and deletes the fragment, so a row that isn't an item, or a line it
+    # skips, would become an item or be lost.
+    ("## Planned, not built\n\n| # | Item | Where | Why it matters | Next step |\n|---|---|---|---|---|\n| | x | test | w | n |\n",
+     "the section's table header and separator copied in"),
+    ("## Planned, not built\n\n| x | test | w | n |\n", "the title in the number cell: the number would overwrite it"),
+    ("## Planned, not built\n\n| | x | test | w | n |\nA note under the row.\n", "a note line, which collate would drop"),
 ])
 def test_collate_refuses_an_open_item_it_cannot_place(tmp_path, fragment, why):
     write(tmp_path, F.TABLE, TABLE_HEAD)
@@ -261,6 +267,63 @@ def test_check_open_items(open_repo, change, title, ok, why):
     git(open_repo, "commit", "-qam", "pr")
     problems = F.check(open_repo, "main", "HEAD", title)
     assert (problems == []) is ok, (why, problems)
+
+
+def test_collate_refusing_an_open_item_writes_nothing_at_all(tmp_path):
+    """Review of #264, F2: the eval rows and changelog entries were written, and their fragments deleted, before an
+    open item was refused; the release was left half collated."""
+    write(tmp_path, F.TABLE, TABLE_HEAD)
+    write(tmp_path, "plugins/inspector/CHANGELOG.md", CHANGELOG)
+    write(tmp_path, F.OPEN_ITEMS, OPEN)
+    write(tmp_path, F.ROWS + "/2026-12-11-a.md", "| 2026-12-11 | a | none | — |\n")
+    write(tmp_path, "plugins/inspector/changelog.d/a.md", "- Fixed: a.\n")
+    write(tmp_path, F.OPEN_ITEMS_D + "/a.md", "## Someday\n\n| | x | test | w | n |\n")
+    with pytest.raises(F.FragmentError):
+        F.collate(tmp_path)
+    assert (tmp_path / F.TABLE).read_text(encoding="utf-8") == TABLE_HEAD
+    assert (tmp_path / "plugins/inspector/CHANGELOG.md").read_text(encoding="utf-8") == CHANGELOG
+    assert (tmp_path / F.ROWS / "2026-12-11-a.md").exists() and (tmp_path / "plugins/inspector/changelog.d/a.md").exists()
+
+
+def test_collate_never_reuses_a_closed_items_number(tmp_path):
+    """Review of #264, F5: numbering after the highest number left gave a closed item's number to a new one, and
+    reviews citing the old item then pointed at the new one."""
+    write(tmp_path, F.TABLE, TABLE_HEAD)
+    write(tmp_path, F.OPEN_ITEMS, OPEN)
+    write(tmp_path, F.OPEN_ITEMS_D + "/a.md", "## Planned, not built\n\n| | a | test | w | n |\n")
+    F.collate(tmp_path)
+    p = tmp_path / F.OPEN_ITEMS
+    assert "| 15 | a | test | w | n |" in p.read_text(encoding="utf-8")
+    p.write_text(p.read_text(encoding="utf-8").replace("| 15 | a | test | w | n |\n", ""), encoding="utf-8")   # item 15 closed
+    write(tmp_path, F.OPEN_ITEMS_D + "/b.md", "## Planned, not built\n\n| | b | test | w | n |\n")
+    F.collate(tmp_path)
+    assert "| 16 | b | test | w | n |" in p.read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("change,why", [
+    (lambda t: t.replace("| 14 | fourteen | test | w | n |\n", "| 14 | fourteen | test | w | n |\n| #25 | new | test | w | n |\n"),
+     "a new item written `| #25 |`, skipped as if it were the header"),
+    (lambda t: t.replace("| 14 | fourteen | test | w | n |\n", "| 14 | fourteen | test | w | n |\n| 14 | brand new | test | w | n |\n"),
+     "a new item reusing a number the base has"),
+])
+def test_check_refuses_a_new_item_that_looked_like_an_old_one(open_repo, change, why):
+    """Review of #264, F4."""
+    git(open_repo, "checkout", "-q", "-b", "pr")
+    p = open_repo / F.OPEN_ITEMS
+    p.write_text(change(p.read_text(encoding="utf-8")), encoding="utf-8")
+    git(open_repo, "commit", "-qam", "pr")
+    assert F.check(open_repo, "main", "HEAD", "fix: x"), why
+
+
+@pytest.mark.parametrize("fragment,why", [
+    ("## Someday\n\n| | x | test | w | n |\n", "a section the file doesn't have"),
+    ("## Planned, not built\n\n| # | Item | Where | Why it matters | Next step |\n|---|---|---|---|---|\n| | x | test | w | n |\n",
+     "a copied header"),
+])
+def test_check_refuses_a_fragment_the_release_could_not_place(open_repo, fragment, why):
+    """Review of #264, F3: a bad fragment passed CI and failed only at the release."""
+    branch(open_repo, "pr", {F.OPEN_ITEMS_D + "/pr.md": fragment})
+    assert F.check(open_repo, "main", "pr", "fix: x"), why
 
 
 def test_check_passes_an_open_item_fragment(open_repo):

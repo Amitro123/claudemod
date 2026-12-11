@@ -62,3 +62,5 @@ A new item goes in `docs/open-items.d/<branch>.md` (see its README), numbered at
 
 - The factory's fixes load in a new session only; until then the session runs 0.27.0.
 - A temporary `gh` wrapper was installed in that cloud session (`/root/.local/bin/gh`) while GitHub's GraphQL API was refused there. It lives only in that container, and isn't needed once factory 0.28.0 is loaded.
+
+<!-- highest item number given: 24 -->

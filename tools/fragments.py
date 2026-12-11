@@ -54,6 +54,17 @@ def _lines(p: Path) -> list[str]:
 def collate(root: Path) -> dict[str, int]:
     """Move every fragment into its shared file and delete it. Returns how many rows and entries moved."""
     root = Path(root)
+    # Everything that can refuse is checked first, so a refusal leaves the tree as it was.
+    items = _plan_open_items(root)
+    for folder in sorted((root / "plugins").glob("*/changelog.d")):
+        if not _fragments(folder):
+            continue
+        log = folder.parent / "CHANGELOG.md"
+        if not log.is_file():
+            raise FragmentError(f"{folder.relative_to(root).as_posix()}: {folder.parent.name} has no CHANGELOG.md; "
+                                "put its entry in the PR description instead")
+        if UNRELEASED not in log.read_text(encoding="utf-8"):
+            raise FragmentError(f"{log.relative_to(root).as_posix()}: no `## Unreleased` heading to collate into")
     moved = {"rows": 0, "entries": 0}
     rows = _fragments(root / ROWS)
     if rows:
@@ -69,68 +80,94 @@ def collate(root: Path) -> dict[str, int]:
         if not files:
             continue
         log = folder.parent / "CHANGELOG.md"
-        if not log.is_file():
-            raise FragmentError(f"{folder.relative_to(root).as_posix()}: {folder.parent.name} has no CHANGELOG.md; "
-                                "put its entry in the PR description instead")
         text = log.read_text(encoding="utf-8")
-        if UNRELEASED not in text:
-            raise FragmentError(f"{log.relative_to(root).as_posix()}: no `## Unreleased` heading to collate into")
         entries = [ln for f in files for ln in _lines(f)]
         text = text.replace(UNRELEASED, UNRELEASED + "\n".join(entries) + "\n\n", 1)
         log.write_text(re.sub(r"\n{3,}", "\n\n", text), encoding="utf-8")
         moved["entries"] += len(entries)
         for f in files:
             f.unlink()
-    moved["items"] = _collate_open_items(root)
+    moved["items"] = _write_open_items(root, items)
     return moved
 
 
-def _collate_open_items(root: Path) -> int:
-    """Each fragment's rows to the end of its section's table in docs/open-items.md, numbered after the highest. Checks
-    every fragment before writing anything: an item it can't place stops the collate with the file unchanged."""
+NEXT_RE = re.compile(r"<!-- highest item number given: (\d+) -->")
+
+
+def _parse_open_items(text: str, sections: set[str], name: str) -> list[tuple[str, str]]:
+    """(section, row) of each item a fragment adds. Only `## <section>` headings of docs/open-items.md and rows whose
+    number cell is empty or a number (`| | item | ... |`; the release numbers it): a copied table header or separator,
+    a row whose first cell is its title, or any other line is refused, since collate numbers the rows and deletes the fragment, and a line it skipped would be lost."""
+    section, out = None, []
+    for ln in (x for x in text.splitlines() if x.strip()):
+        if ln.startswith("## "):
+            section = ln[3:].strip()
+            if section not in sections:
+                raise FragmentError(f"{name}: no section `## {section}` in {OPEN_ITEMS}")
+        elif ln.startswith("|"):
+            if section is None:
+                raise FragmentError(f"{name}: a row before any `## <section>` heading")
+            cells = ln.split("|")
+            # Its number cell is empty, or a number collate replaces; anything else there (`#`, `---`, the item's
+            # title) would be overwritten by the number.
+            if len(cells) < 4 or not re.fullmatch(r"\s*\d*\s*", cells[1]):
+                raise FragmentError(f"{name}: `{ln[:60]}` is not an item row: an item starts with an empty number cell "
+                                    "(`| | <item> | ... |`), and the table's header and separator stay out")
+            out.append((section, ln))
+        else:
+            raise FragmentError(f"{name}: `{ln[:60]}` is neither a `## <section>` heading nor an item row; put notes "
+                                "in the item's own cells")
+    return out
+
+
+def _sections(lines: list[str]) -> set[str]:
+    return {x[3:].strip() for x in lines if x.startswith("## ")}
+
+
+def _plan_open_items(root: Path) -> tuple[list[str], int, list[Path]] | None:
+    """docs/open-items.md with the fragments' items numbered and placed, the count and the fragments, or None when
+    there are none. Writes nothing: an item it can't place stops the collate before any file changes."""
     files = _fragments(root / OPEN_ITEMS_D)
     if not files:
-        return 0
+        return None
     path = root / OPEN_ITEMS
     lines = path.read_text(encoding="utf-8").split("\n")
-    rel = lambda f: f.relative_to(root).as_posix()
-    placed: dict[str, list[str]] = {}
-    for f in files:
-        section = None
-        for ln in _lines(f):
-            if ln.startswith("## "):
-                section = ln[3:].strip()
-                if not any(x.strip() == f"## {section}" for x in lines):
-                    raise FragmentError(f"{rel(f)}: no section `## {section}` in {OPEN_ITEMS}")
-            elif ln.startswith("|"):
-                if section is None:
-                    raise FragmentError(f"{rel(f)}: a row before any `## <section>` heading")
-                placed.setdefault(section, []).append(ln)
+    sections = _sections(lines)
+    found = [(s, r) for f in files for s, r in _parse_open_items(f.read_text(encoding="utf-8"), sections, f.relative_to(root).as_posix())]
     ends: dict[str, int] = {}
-    for section in placed:
+    for section in {s for s, _ in found}:
         start = next(i for i, x in enumerate(lines) if x.strip() == f"## {section}")
         stop = next((j for j in range(start + 1, len(lines)) if lines[j].startswith("## ")), len(lines))
         rows = [j for j in range(start + 1, stop) if lines[j].startswith("|")]
         if not rows:
             raise FragmentError(f"{OPEN_ITEMS}: section `## {section}` has no table to add to")
         ends[section] = rows[-1]
-    # Numbers after the highest in the file, in fragment order.
-    n = max((int(m.group(1)) for x in lines if (m := ITEM_NO_RE.match(x))), default=0)
+    # After the highest number ever given, not only the highest left: a closed item's number is never reused, since
+    # reviews and PRs that cite it would then point at another item. The file keeps the highest in a comment.
+    given = [int(m.group(1)) for x in lines if (m := NEXT_RE.search(x))]
+    n = max([int(m.group(1)) for x in lines if (m := ITEM_NO_RE.match(x))] + given + [0])
     numbered: dict[str, list[str]] = {}
-    for f in files:
-        section = None
-        for ln in _lines(f):
-            if ln.startswith("## "):
-                section = ln[3:].strip()
-            elif ln.startswith("|"):
-                n += 1
-                cells = ln.split("|")
-                cells[1] = f" {n} "
-                numbered.setdefault(section, []).append("|".join(cells))
+    for section, row in found:
+        n += 1
+        cells = row.split("|")
+        cells[1] = f" {n} "
+        numbered.setdefault(section, []).append("|".join(cells))
     for section in sorted(numbered, key=lambda x: -ends[x]):   # from the bottom up, so earlier positions hold
         lines[ends[section] + 1:ends[section] + 1] = numbered[section]
-    added = sum(len(v) for v in numbered.values())
-    path.write_text("\n".join(lines), encoding="utf-8")
+    mark = f"<!-- highest item number given: {n} -->"
+    at = next((i for i, x in enumerate(lines) if NEXT_RE.search(x)), None)
+    if at is None:
+        lines.insert(len(lines) - 1 if lines and lines[-1] == "" else len(lines), mark)
+    else:
+        lines[at] = NEXT_RE.sub(mark, lines[at])
+    return lines, len(found), files
+
+
+def _write_open_items(root: Path, plan: tuple[list[str], int, list[Path]] | None) -> int:
+    if plan is None:
+        return 0
+    lines, added, files = plan
+    (root / OPEN_ITEMS).write_text("\n".join(lines), encoding="utf-8")
     for f in files:
         f.unlink()
     return added
@@ -175,17 +212,35 @@ def check(repo: Path, base: str, head: str, title: str = "") -> list[str]:
     for n, text in _added_lines(repo, base, head, TABLE):
         if text.startswith("|") and not text.startswith("|---"):
             problems.append(f"{TABLE}:{n}: a row added to the table; put it in {ROWS}/<YYYY-MM-DD>-<branch>.md")
-    try:
-        before = {int(m.group(1)) for x in _git(repo, "show", f"{base}:{OPEN_ITEMS}").splitlines() if (m := ITEM_NO_RE.match(x))}
-    except FragmentError:
-        before = set()                      # no open-items file at the base
+    def numbers(ref: str) -> list[int]:
+        try:
+            return [int(m.group(1)) for x in _git(repo, "show", f"{ref}:{OPEN_ITEMS}").splitlines() if (m := ITEM_NO_RE.match(x))]
+        except FragmentError:
+            return []                       # no open-items file there
+    before, after = numbers(base), numbers(head)
     for n, text in _added_lines(repo, base, head, OPEN_ITEMS):
-        if not text.startswith("|") or text.startswith("|---") or text.startswith("| #"):
+        # Only the table's header (`| # |`) and separator are not items; `| #25 |` is one.
+        if not text.startswith("|") or text.startswith("|---") or re.match(r"^\|\s*#\s*\|", text):
             continue
         m = ITEM_NO_RE.match(text)
-        if not m or int(m.group(1)) not in before:
+        # A number the base lacks, or one the head has more often than the base: a new item. (A deleted item and a
+        # new one under its number look like an edit to a line diff; that one case passes.)
+        if not m or int(m.group(1)) not in before or after.count(int(m.group(1))) > before.count(int(m.group(1))):
             problems.append(f"{OPEN_ITEMS}:{n}: a new open item added to the file; put it in {OPEN_ITEMS_D}/<branch>.md "
                             "under its `## <section>` heading, unnumbered")
+    # A fragment the release couldn't place fails here, not at the release (#264 review, F3).
+    frags = [p for p in _git(repo, "diff", "--name-only", "--diff-filter=AM", f"{base}...{head}", "--", f"{OPEN_ITEMS_D}/*.md").split()
+             if not p.endswith("/README.md")]
+    if frags:
+        try:
+            sections = _sections(_git(repo, "show", f"{head}:{OPEN_ITEMS}").splitlines())
+        except FragmentError:
+            sections = set()
+        for p in frags:
+            try:
+                _parse_open_items(_git(repo, "show", f"{head}:{p}"), sections, p)
+            except FragmentError as e:
+                problems.append(str(e))
     changed = _git(repo, "diff", "--name-only", f"{base}...{head}", "--", "plugins/*/CHANGELOG.md").split()
     for path in changed:
         try:
