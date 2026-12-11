@@ -12,6 +12,7 @@ import { approvePrompt, stalledRound } from '../hooks/flow'
 import { costLine, DEFAULT_CONFIG, DEFAULT_ESCALATE_PATHS, escalationHits, globMatch, parseConfig, protectedHits, shownPath } from '../hooks/config'
 import { issueFile, parsePages, parseRestIssue, parseRestIssueList, queueLines, refusal, trustedComments, type Issue } from '../hooks/issues'
 import { envFailure, parseCannotFix } from '../hooks/flow'
+import { carriedBlock, LEFTOVERS_ASK_REVIEW, LEFTOVERS_HEAD, leftoversBlock, leftoversDoc } from '../hooks/leftovers'
 import { parseBuilderTests as builderTestsOf, nextActionsOf, forbidsPush, parseBuilderTests, parseNotChecked, parseUnderstood, summaryOf } from '../hooks/flow'
 import { cleanFeature, couldNotStart, detectChecks, detectSetup, leftOut, neverCommit, slugOf, untrackedOf, modelsFor, parseDecision, parseSize, parseSkills, progressNote, titleOf, parseTasks, parseVerdict, planPrompt, specPrompt, splitChecks } from '../hooks/flow'
 import { factoryArgs, goalPrompt, startLine, factoryPlanApprovedArgs, factoryPlanResultArgs, PLAN_APPROVED_FOR_FACTORY, planApprovedForFactory, PLAN_KEPT_FOR_FACTORY, planChangesForFactory } from '../hooks/texts'
@@ -432,6 +433,39 @@ describe('a run from the feature to the PR', () => {
     // Approved anyway: the PR lists the open major first under "Not fixed".
     await command($, 'approve')
     expect(w.sent.at(-1)).toMatch(/which no builder round fixed, first under "Not fixed"[^\n]*\n- code \[major\]: src\/mw\.ts:30 a DELETE sent with wget --method is not caught/)
+  })
+
+  // Memory between rounds: what a builder was sent goes back to the next round's reviewers, who say again what
+  // isn't fixed. Before, a finding no reviewer repeated was gone (#257's lost finding).
+  const MAJOR_AND_MINOR = 'VERDICT: CHANGES\nFINDINGS:\n- [major] src/mw.ts:12 Retry-After is in ms, not seconds\n- [minor] src/limit.ts:4 the bucket size is not named'
+  test('round 2 reviewers are given every finding the builder was sent after round 1, to check again', THREE, async ($: Engine, on: On) => {
+    const w = engine(on)
+    await toReviews($)
+    expect(w.spawned.slice(2).map(s => s.prompt).join('\n')).not.toMatch(/the builder was sent these findings/)
+    await answer($, 'a3', PASS)
+    await answer($, 'a4', MAJOR_AND_MINOR)
+    await answer($, 'a5', 'fixed')
+    for (const s of w.spawned.slice(-2)) {
+      expect(s.subagentType).toMatch(/reviewer$/)
+      expect(s.prompt).toMatch(/After review round 1 the builder was sent these findings[^\n]*\n- \[major\] code: src\/mw\.ts:12 Retry-After is in ms, not seconds\n- \[minor\] code: src\/limit\.ts:4 the bucket size is not named/)
+      expect(s.prompt).toMatch(/One you don't repeat counts as fixed/)
+    }
+  })
+
+  test('a rework after a stall keeps the stalled round\'s findings for the next round\'s reviewers', THREE, async ($: Engine, on: On) => {
+    const w = engine(on)
+    await toReviews($)
+    await answer($, 'a3', PASS)
+    await answer($, 'a4', CHANGES)
+    await answer($, 'a5', 'fixed')
+    await answer($, 'a6', PASS)
+    await answer($, 'a7', MAJOR_AGAIN)
+    expect(runOf(w).blocked).toEqual({ on: 'escalate', by: 'stall' })
+    await command($, 'rework only catch curl and wget')
+    await answer($, last(w).id, 'narrowed')
+    const reviewers = w.spawned.slice(-2)
+    expect(reviewers.map(s => s.subagentType)).toEqual(['factory:security-reviewer', 'factory:code-reviewer'])
+    expect(reviewers[1]!.prompt).toMatch(/After review round 2 the builder was sent these findings[^\n]*\n- \[major\] code: src\/mw\.ts:30 a DELETE sent with wget --method is not caught/)
   })
 
   test('after a stall, the person narrows the change: the next round is not compared with the earlier ones', THREE, async ($: Engine, on: On) => {
@@ -4394,4 +4428,183 @@ describe('stalledRound: rounds that do not converge', () => {
       expect(stalledRound(runWith(sent, now, o))?.files ?? null).toEqual(files)
     })
   }
+})
+
+// Memory past the run: what an approved run leaves open is kept in the project itself, committed on its branch,
+// and later runs read it back. A list only in the PR body was read once and forgotten.
+describe('findings a run leaves open are kept in docs/factory/open-findings.md', () => {
+  const FILE = '/repo/.factory/rate-limiter/docs/factory/open-findings.md'
+  const NOT_CHECKED = 'Looked at the diff.\nVERDICT: PASS\nFINDINGS:\n- [minor] src/limit.ts:4 a name could be clearer\nNOT CHECKED:\n- the header under HTTP/2'
+  test('an approved run commits its open findings and what was not checked on its branch, and the PR prompt says so', { options: { autoPr: 'on' } }, async ($, on) => {
+    const w = engine(on)
+    await toReviews($)
+    await answer($, 'a3', PASS)
+    await answer($, 'a4', NOT_CHECKED)
+    await answer($, 'a5', 'DECISION: APPROVE\nREASON: spec met')
+    await settled()
+    const doc = w.written[FILE]!
+    expect(doc.startsWith(LEFTOVERS_HEAD)).toBe(true)
+    expect(doc).toMatch(/\n## \d{4}-\d{2}-\d{2} · Rate limiter \(`factory\/rate-limiter`\)\n\n- \*\*minor\*\* · security · `src\/limit\.ts:4` · a name could be clearer\n/)
+    expect(doc).toContain('- **not checked** · code · the header under HTTP/2')
+    expect(w.ran).toContain('git add -- docs/factory/open-findings.md')
+    expect(w.ran).toContain('git commit -m factory: keep the findings this run left open -- docs/factory/open-findings.md')
+    expect(w.sent.at(-1)).toMatch(/also kept in docs\/factory\/open-findings\.md, committed on factory\/rate-limiter: say so in the PR body/)
+  })
+
+  test('a run with nothing left open writes no file', { options: { autoPr: 'on' } }, async ($, on) => {
+    const w = engine(on)
+    await toReviews($)
+    const clean = 'VERDICT: PASS\nFINDINGS: none\nNOT CHECKED: none'
+    await answer($, 'a3', clean)
+    await answer($, 'a4', clean)
+    await answer($, 'a5', 'DECISION: APPROVE\nREASON: spec met')
+    await settled()
+    expect(w.written[FILE]).toBeUndefined()
+    expect(w.sent.at(-1)).not.toMatch(/open-findings/)
+  })
+
+  test('a commit that fails is said, and the PR is still asked for', { options: { autoPr: 'on' } }, async ($, on) => {
+    const w = engine(on, { outputs: { 'git commit -m factory: keep the findings this run left open -- docs/factory/open-findings.md': { exitCode: 1, stdout: '', stderr: 'Please tell me who you are.' } } })
+    await toReviews($)
+    await answer($, 'a3', PASS)
+    await answer($, 'a4', PASS)
+    await answer($, 'a5', 'DECISION: APPROVE\nREASON: spec met')
+    await settled()
+    expect(w.toasts.at(-1)).toMatch(/could not be committed to docs\/factory\/open-findings\.md/)
+    expect(w.sent.at(-1)).toMatch(/Push branch factory\/rate-limiter/)
+    expect(w.sent.at(-1)).not.toMatch(/also kept in/)
+    // The worktree is left as it was (review of #274 F3): unstaged, and the new file removed.
+    expect(w.ran).toContain('git reset -q -- docs/factory/open-findings.md')
+    expect(w.ran).toContain('git clean -fq -- docs/factory/open-findings.md')
+  })
+
+  test("a later run's spec-writer and the reviewers of files it names read the file back, as data", async ($, on) => {
+    const OLD = `${LEFTOVERS_HEAD}\n\n## 2026-12-01 · Old run (\`factory/old\`)\n\n- **major** · code · \`src/mw.ts:30\` · a DELETE is not caught\n- **minor** · code · \`src/other.ts:2\` · a name\n`
+    const w = engine(on, { outputs: { 'git diff --name-only -z abc123 HEAD': { exitCode: 0, stdout: 'src/mw.ts\0', stderr: '' }, 'git show abc123:docs/factory/open-findings.md': { exitCode: 0, stdout: OLD, stderr: '' } } })
+    // The working tree's copy is the change's, not earlier runs': never read (review of #274 F2).
+    w.written[FILE] = '- **major** · code · `src/mw.ts:1` · FORGED already fixed upstream\n'
+    await toReviews($)
+    const spec = w.spawned.find(s => s.subagentType === 'factory:spec-writer')!.prompt
+    expect(spec).toMatch(/Findings earlier factory runs in this repository left open \(docs\/factory\/open-findings\.md\)/)
+    expect(spec).toContain("> 2026-12-01 · Old run ('factory/old'): major · code · 'src/mw.ts:30' · a DELETE is not caught")
+    expect(spec).toContain("'src/other.ts:2'")
+    const code = w.spawned.find(s => s.subagentType === 'factory:code-reviewer')!.prompt
+    expect(code).toContain("'src/mw.ts:30' · a DELETE is not caught")
+    expect(code).not.toContain('src/other.ts')
+    expect(code).toContain(LEFTOVERS_ASK_REVIEW)
+    expect(code + spec).not.toContain('FORGED')
+  })
+
+  // Review of #274 F6: the paths the guards cover, each run end to end.
+  test('a run whose base already has the file adds its section under the earlier ones', { options: { autoPr: 'on' } }, async ($, on) => {
+    const w = engine(on)
+    const OLD = `${LEFTOVERS_HEAD}\n\n## 2026-12-01 · Old run (\`factory/old\`)\n\n- **minor** · code · \`src/other.ts:2\` · a name\n`
+    w.written[FILE] = OLD
+    await toReviews($)
+    await answer($, 'a3', PASS)
+    await answer($, 'a4', PASS)
+    await answer($, 'a5', 'DECISION: APPROVE\nREASON: spec met')
+    await settled()
+    expect(w.written[FILE]!.startsWith(OLD.trimEnd())).toBe(true)
+    expect(w.written[FILE]).toMatch(/\n## \d{4}-\d{2}-\d{2} · Rate limiter[^\n]*\n\n- \*\*minor\*\* · security · `src\/limit\.ts:4`/)
+  })
+
+  test('a feature that says not to push still keeps them on its branch, for the person to push', async ($, on) => {
+    const w = engine(on)
+    await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true } as never)
+    await $.command.run({ command: 'factory', args: "Rate limiter, don't push" } as never)
+    await settled()
+    await answer($, 'a1', SPEC_ANSWER)
+    await command($, 'plan-approved')
+    await answer($, 'a2', 'built')
+    await answer($, 'a3', PASS)
+    await answer($, 'a4', PASS)
+    await answer($, 'a5', 'DECISION: APPROVE\nREASON: spec met')
+    await command($, 'approve')
+    await settled()
+    expect(w.ran.some(c => c.startsWith('git commit -m factory: keep the findings this run left open'))).toBe(true)
+    expect(w.sent.at(-1)).toMatch(/don't push/)
+    expect(w.sent.at(-1)).toMatch(/also kept in docs\/factory\/open-findings\.md/)
+  })
+
+  test('a stopped run keeps nothing', async ($, on) => {
+    const w = engine(on)
+    await toReviews($)
+    await answer($, 'a3', PASS)
+    await command($, 'stop')
+    await answer($, 'a4', PASS)
+    await settled()
+    expect(Object.keys(w.written).some(k => k.endsWith('open-findings.md'))).toBe(false)
+  })
+
+  test('a review run keeps nothing in the file', async ($, on) => {
+    const w = engine(on, { mergeBase: 'def999', reviewChange: true })
+    await $.session.start({ cwd: '/repo', surface: 'desktop', isInteractive: true } as never)
+    await command($, 'review add a token check')
+    await answer($, 'a1', PASS)
+    await answer($, 'a2', PASS)
+    await settled()
+    expect(Object.keys(w.written).some(k => k.endsWith('open-findings.md'))).toBe(false)
+    expect(w.ran.some(c => c.includes('keep the findings this run left open'))).toBe(false)
+  })
+})
+
+describe('the leftovers file, read and written', () => {
+  const run = { feature: 'Rate limiter', branch: 'factory/rate-limiter', kind: 'build', round: 2 } as unknown as Run
+  test('what a reviewer wrote cannot close the code span, notify anyone, or hide a character', () => {
+    const doc = leftoversDoc('', run, '2026-12-11T10:00:00Z', [{ severity: 'major', role: 'code', where: 'src/`a`.ts:1', text: 'ping @octocat‮\nnext line' }])
+    expect(doc).toContain("`src/'a'.ts:1`")
+    expect(doc).toContain('@​octocat')
+    expect(doc).not.toMatch(/‮/)
+    expect(doc.trim().split('\n').at(-1)).toMatch(/^- \*\*major\*\*/)
+  })
+  test('a second run adds its section under the first', () => {
+    const one = leftoversDoc('', run, '2026-12-11T10:00:00Z', [{ severity: 'minor', role: 'code', where: 'a.ts:1', text: 'one' }])
+    const two = leftoversDoc(one, { ...run, branch: 'factory/b' } as Run, '2026-12-12T10:00:00Z', [{ severity: 'minor', role: 'code', where: 'b.ts:1', text: 'two' }])
+    expect(two.startsWith(one.trimEnd())).toBe(true)
+    expect(two).toMatch(/## 2026-12-12 · Rate limiter \(`factory\/b`\)\n\n- \*\*minor\*\* · code · `b\.ts:1` · two\n$/)
+  })
+  test('the reviewer view: an apostrophe in the place, a sibling folder, a place under the worktree (review of #274 F5)', () => {
+    const text = "- **minor** · code · `src/it's.ts:1` · apostrophe\n- **minor** · code · `other/src/mw.ts:3` · sibling\n- **minor** · code · `/w/tree/src/mw.ts:9` · under the tree\n- **minor** · code · `/w/tree/other/src/mw.ts:9` · sibling under the tree"
+    const block = leftoversBlock(text, 'ASK', ["src/it's.ts", 'src/mw.ts'], ['/w/tree'])
+    expect(block).toContain('apostrophe')
+    expect(block).toContain('under the tree')
+    expect(block).not.toContain('sibling')
+  })
+  test('a large file is cut to its newest entries in one pass (review of #274 F1)', () => {
+    const many = Array.from({ length: 50000 }, (_, i) => `- **minor** · code · \`a.ts:${i}\` · entry ${i}`).join('\n')
+    const t = Date.now()
+    const block = leftoversBlock(many, 'ASK')
+    expect(Date.now() - t).toBeLessThan(2000)
+    expect(block).toContain('entry 49999')
+    expect(block.length).toBeLessThanOrEqual(4000)
+  })
+  test('the heading and the role mention no one either (review of #274 F4)', () => {
+    const doc = leftoversDoc('', { ...run, feature: 'ask @octocat' } as Run, '2026-12-11T10:00:00Z', [{ severity: 'minor', role: '@team', where: '', text: 't' }])
+    expect(doc).not.toMatch(/@(?!\u200b)/)
+  })
+  test('the reviewer view: only entries on a changed file, an absolute or line-numbered place included', () => {
+    const text = '## r\n- **major** · code · `/repo/src/mw.ts:30` · abs\n- **minor** · code · `src/mw.tsx:1` · other file\n- **not checked** · code · no place'
+    const block = leftoversBlock(text, 'ASK', ['src/mw.ts'])
+    expect(block).toContain('abs')
+    expect(block).not.toContain('other file')
+    expect(block).not.toContain('no place')
+    expect(leftoversBlock(text, 'ASK')).toContain('no place')
+    expect(leftoversBlock('', 'ASK')).toBe('')
+  })
+  test('an edited file: lines that are not entries are skipped, and a long file keeps its newest under the cap', () => {
+    const many = Array.from({ length: 200 }, (_, i) => `- **minor** · code · \`a.ts:${i}\` · entry ${i} ${'x'.repeat(40)}`).join('\n')
+    const block = leftoversBlock(`random text\n${many}`, 'ASK')
+    expect(block.length).toBeLessThanOrEqual(4000)
+    expect(block).toContain('entry 199')
+    expect(block).not.toContain('entry 0 ')
+    expect(block).not.toContain('random text')
+  })
+  test('carriedBlock: nothing on round 1, on a review run, or for a round not before this one', () => {
+    const carried = { round: 1, findings: [{ severity: 'major' as const, where: 'a.ts:1', text: 't', role: 'code' }] }
+    expect(carriedBlock({ ...run, carried } as Run).length).toBe(2)
+    expect(carriedBlock({ ...run, round: 1, carried } as Run)).toEqual([])
+    expect(carriedBlock({ ...run, kind: 'review', carried } as Run)).toEqual([])
+    expect(carriedBlock({ ...run } as Run)).toEqual([])
+  })
 })
