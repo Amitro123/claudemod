@@ -169,7 +169,7 @@ function marker(answer: string, key: string, options: string, safe: string): { v
 // critical and high say blocker and major; medium and low say minor.
 const FINDING = /^\s*(?:[-*•]|\d+[.)])?\s*\**\[(blocker|critical|major|high|minor|medium|low)\]\**\s+(\S+)\s+[—–-]?\s*(.+)$/i
 const SEVERITY: Record<string, Severity> = { blocker: 'blocker', critical: 'blocker', major: 'major', high: 'major', minor: 'minor', medium: 'minor', low: 'minor' }
-const isNone = (t: string) => /^(none|nothing|n\/a|-)?\.?$/i.test(t.trim())
+export const isNone = (t: string) => /^(none|nothing|n\/a|-)?\.?$/i.test(t.trim())
 
 // The reviewer's own words for what the change must do: its UNDERSTOOD line, the last one.
 export function parseUnderstood(answer: string): string | undefined {
@@ -238,8 +238,10 @@ export function parseBuilderTests(answer: string): { text: string; failing: bool
   return { text: text.slice(0, 300), failing }
 }
 
-// The builder's closing summary, without its TESTS: line (that one is read on its own).
-export const summaryOf = (answer: string) => lastLines(answer.split('\n').filter(l => !/^[\s*_>-]*TESTS:/i.test(l)).join('\n'), 2)
+// The builder's closing summary, without its TESTS: line (that one is read on its own) and without the
+// PROCESS: / PROCESS WHY: marker (kept in .factory/kaizen.jsonl, not shown as the summary).
+export const summaryOf = (answer: string) =>
+  lastLines(answer.split('\n').filter(l => !/^[\s*_>-]*(TESTS|PROCESS|PROCESS WHY)\**:/i.test(l)).join('\n'), 2)
 
 // The feature says not to push or not to open the PR: the factory hands the person the commands instead.
 // "do not", "don't" with a straight or a curly apostrophe, and the modal forms ("must not", "mustn't",
@@ -450,6 +452,12 @@ export function specPrompt(run: Run, feedback = ''): string {
   ].join('\n')
 }
 
+// The kaizen marker the intake, the builder and the approver may end with: a failure of the factory's
+// process itself, kept in .factory/kaizen.jsonl and shown to later runs' intake and spec-writer. Defined
+// here and re-exported by kaizen.ts, which imports from this file (so no import cycle).
+export const PROCESS_ASK =
+  "Only if this run hit a failure of the factory's process itself, one that cost or will cost a round or an escalation for a reason outside the feature's code (a tool or environment gap no change here can fix, something about the repository the factory or an earlier step read wrong), add before your closing lines: `PROCESS: <one line: what broke, where>` and `PROCESS WHY: <one line: why it isn't a bug in the feature's code>`. Leave both out otherwise; a bug in the code being built is a finding, not this."
+
 // How the builder ends: what it changed, then its own test run on a line the factory reads.
 export const BUILDER_END = [
   'End with a two-line summary of what you changed, then one line with the tests you ran and their result:',
@@ -527,6 +535,7 @@ export function buildPrompt(run: Run, findings: Finding[], failed: Check[], { ag
       ? ['', `Review round ${run.round} asked for changes. Fix each blocker and major finding; fix a minor one only when it's cheap:`, ...findings.map(f => `- [${f.severity}] ${f.where} ${f.text}`)]
       : []),
     '',
+    PROCESS_ASK,
     ...BUILDER_END,
   ].join('\n')
 }
@@ -538,6 +547,14 @@ export const couldNotStart = (err: unknown) => !/time(d)?\s*out(?!ms)/i.test(Str
 // The checks that actually ran: one whose program isn't installed here was skipped, not run.
 export const ranChecks = (run: Pick<Run, 'checks'>) => run.checks.filter(c => !c.isMissing)
 const checkWord = (c: Check) => (c.isSkipped ? 'skipped by the person, not run' : c.why ? `not run (${c.why})` : c.isMissing ? 'not installed, not run' : c.ok ? 'passed' : c.envWhy ? `FAILED for a reason outside the change (${c.envWhy}), not sent to the builder` : c.failsOnBase ? 'FAILED, with the same failure output on the base commit (an old failure, not this change)' : 'FAILED')
+
+// Where a reviewer may build a scratch input, in each run kind's own terms (review-pr of #261): a review run's
+// guard (forbiddenInReview) refuses git add/commit/merge wherever they point; a feature run's doesn't.
+const SCRATCH_LINE = (run: Run) =>
+  'A scratch input may be built under /tmp, one plain command per Bash call, each path absolute: `mkdir /tmp/x` first, then `printf \'...\' > /tmp/x/file` or `git init /tmp/x`. ' +
+  (run.kind === 'review'
+    ? 'git add, commit and merge are refused in a review, wherever they point; for a repository with history, `git clone <the checkout> /tmp/x` is allowed. A check you still can\'t build goes under NOT CHECKED.'
+    : 'Build a scratch git repo there, commits included, when the check needs history; never write in the checkout.')
 
 export function reviewPrompt(run: Run, role: Reviewer, stat: string): string {
   return [
@@ -556,7 +573,7 @@ export function reviewPrompt(run: Run, role: Reviewer, stat: string): string {
     ...(!ranChecks(run).length && run.checksNote ? [`No checks ran for this change: ${run.checksNote} Nothing was verified by running it, so weigh the tests you read accordingly.`] : []),
     `Start from the diff${run.kind === 'review' ? '' : ` and the spec's "Code map"`}. Read a changed file whole when it is short (under about 400 lines), else around the changed lines; search before reading anything else.`,
     'Check every API field, input or type the change, or an acceptance criterion, relies on against its real definition (search for it and read the definition), not against the spec\'s wording: a criterion built on a field that doesn\'t exist is a blocker, and a test that only feeds a made-up fixture doesn\'t prove it.',
-    'Where the change reads another program\'s output (git, gh, az, a CLI, a file format or a log), name the settings and versions that change that output (the user\'s git config such as diff.noprefix or log.showRoot, color, locale, an older version, an unusual shape such as an octopus merge or a cut-off value) and check the code holds under each, with a scratch input if you can build one; one you couldn\'t check goes under NOT CHECKED. A parser that only works on the default output is a finding.',
+    'Where the change reads another program\'s output (git, gh, az, a CLI, a file format or a log), name the settings and versions that change that output (the user\'s git config such as diff.noprefix or log.showRoot, color, locale, an older version, an unusual shape such as an octopus merge or a cut-off value) and check the code holds under each, with a scratch input if you can build one; one you couldn\'t check goes under NOT CHECKED. A parser that only works on the default output is a finding. ' + SCRATCH_LINE(run),
     ...(run.route?.focus.length ? ['What this diff calls for (from its files and lines, checked by the factory): look at each of these closely.', ...run.route.focus.map(f => `- ${f}`)] : []),
     ...(isExtra(role) ? [`You are the ${role} reviewer: look at ${run.extras?.find(e => e.name === role)?.focus ?? role}.`] : []),
     RULES_LINE,
@@ -638,6 +655,7 @@ export function approvePrompt(run: Run, stat = ''): string {
     "A reviewer whose understanding misses the spec's goal reviewed something else: ESCALATE. An acceptance criterion that no reviewer checked and no check ran for is unverified: ESCALATE, naming it. The builder reporting failing tests: ESCALATE, unless a check above ran those tests and passed.",
     'APPROVE when every acceptance criterion is met and verified and no blocker or major finding is left; otherwise ESCALATE to the person.',
     ...(!ranChecks(run).length ? ['No check ran: an APPROVE goes to the person as an escalation, since nothing was verified by running it. Say in your reason what the reviews did verify.'] : []),
+    PROCESS_ASK,
     'End with exactly:',
     'DECISION: APPROVE or DECISION: ESCALATE',
     'REASON: <one line>',
