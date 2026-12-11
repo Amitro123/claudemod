@@ -3611,6 +3611,25 @@ describe('the path floor: a change to escalate_paths always reaches the person',
     expect(w.ran).toContain('git diff --name-status -z abc123 HEAD')
   })
 
+  // The kaizen marker is kept before the approver's answer is routed (#260): keeping it must not skip the floor
+  // (round 2 of #258, F1). Before and after the DECISION lines, as an approver may write it either way.
+  for (const [where, text] of [
+    ['after', 'DECISION: APPROVE\nREASON: fine\nPROCESS: the approver could not read the diff file\nPROCESS WHY: a tooling gap'],
+    ['before', 'PROCESS: the approver could not read the diff file\nPROCESS WHY: a tooling gap\nDECISION: APPROVE\nREASON: fine'],
+  ] as const) {
+    test(`an APPROVE with a PROCESS marker ${where} its decision still escalates a workflow change, and the marker is kept`, async ($, on) => {
+      const w = engine(on, { changedFiles: CI })
+      const id = await toApprover($, w)
+      await answer($, id, text)
+      const r = runOf(w)
+      expect(r.phase).toBe('needs-human')
+      expect(r.blocked?.on).toBe('escalate')
+      expect(r.note).toContain('`.github/workflows/ci.yml` (matches .github/workflows/*)')
+      expect(w.sent.some(s => /Push branch/.test(s))).toBe(false)
+      expect(w.written[KAIZEN]).toContain('the approver could not read the diff file')
+    })
+  }
+
   test('autoPr does not go past the floor', { options: { autoPr: 'on' } }, async ($, on) => {
     const w = engine(on, { changedFiles: CI })
     const id = await toApprover($, w)
