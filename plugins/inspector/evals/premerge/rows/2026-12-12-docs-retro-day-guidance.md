@@ -1,0 +1,1 @@
+| 2026-12-12 | skills: two lessons of the day's retro; two checks to build as open items | 0 yes (4 of 4 answered; typesafe/jev-1.13, $0.0001; run on 37f0b20) | — (nothing flagged; two skill lines and an open-items fragment) |
