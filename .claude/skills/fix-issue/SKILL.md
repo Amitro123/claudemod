@@ -46,7 +46,7 @@ with the same defect. One PR for the related fixes; a finding in another compone
    line: it goes in the PR. Done: the new rows fail, the control rows pass.
 5. **Fix** with one shared helper when several callers had the bug. Done: the table passes.
 6. **The suites** of `<suite>` for what changed, judged by their own exit code (never through `| tail`, which hides
-   a failure). Before the push, run them once more on the commit, as CI checks it out:
+   a failure). After step 9's commit and before the push, run them once more on that commit, as CI checks it out:
    `python3 tools/clean_checkout.py -- <the suite command>` (an empty folder, an untracked or ignored file passes in
    the working tree and fails in CI; release #246). Done: the counts, for the PR.
 7. **Real input**: run the changed code the way a user would (the CLI, a real transcript, a replayed merge),
@@ -56,7 +56,7 @@ with the same defect. One PR for the related fixes; a finding in another compone
    (`tools/fragments.py check`); the release collates them. A mod without one gets the entry in the PR only.
 9. **Commit, then pre-merge**: `python3 plugins/inspector/skills/inspect/scripts/premerge.py --repo . --base origin/main --title "<PR title>"`,
    then its row as `plugins/inspector/evals/premerge/rows/<YYYY-MM-DD>-<branch>.md` (one table line: flag, worth
-   changing?, `run on <sha>`; not in the table itself), commit,
+   changing?, `run on <sha>`; not in the table itself), commit, step 6's clean-checkout run,
    push. A diff over 40k is read in parts of whole files (`read in N parts`), with no splitting by hand. It still
    prints `the diff was cut at 40k characters` when one file alone is over 40k: the PR says which file was cut, and
    that file gets its own review.
@@ -77,6 +77,8 @@ with the same defect. One PR for the related fixes; a finding in another compone
 
 ## Gotchas
 
+- `clean_checkout.py` reports the last commit's test count and warns `testing the commit without them` → it checks
+  out HEAD, and the fix isn't committed yet → commit first, then run it (#262: 366, main's count, before the commit; 376 after).
 - `gh api` POST prints `unexpected end of JSON input` → GitHub answered 500 with an empty body → list the
   comments before retrying, so a comment that did land is not posted twice.
 - A `sed -i 'NNs/…/…/'` edit changes nothing → the line number moved → match on the text, not the line.
