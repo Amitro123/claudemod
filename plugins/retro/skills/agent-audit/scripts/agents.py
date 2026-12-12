@@ -226,6 +226,7 @@ _SAFE_HEADS = {"cd", "git", "rm", "mv", "mkdir", "cp", "touch", "ls", "cat", "tr
 _NAMING_HEADS = _SAFE_HEADS - {"cd", "git", "rm", "mv"} - {"bun", "node", "deno", "python", "python3", "ruby", "perl"}
 # Variables a command may not set and still be read: they move cd or git.
 _MOVING_VARS = {"PWD", "OLDPWD", "HOME", "CDPATH", "IFS", "PATH"}
+_GLOB_RE = re.compile(r"[*?\[]")
 _ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 
 
@@ -366,7 +367,20 @@ def _read(command: str, cwd: Path, here: str | None, depth: int) -> list[str] | 
         e = expand(p)
         if e is None or e.startswith("~") or ("$" in e and not UNEXPANDED_TEMP_RE.match(e)):
             return None
-        return e if e.startswith("/") or re.match(r"^[A-Za-z]:[\\/]", e) else posixpath.join(base or str(cwd), e)
+        w = e if e.startswith("/") or re.match(r"^[A-Za-z]:[\\/]", e) else posixpath.join(base or str(cwd), e)
+        return w if not _GLOB_RE.search(w) or glob_in_scratch(w) else None
+
+    def glob_in_scratch(w: str) -> bool:
+        """A glob the shell expands stays in scratch: the folder before its first pattern is scratch and does not
+        hold the checkout, and no `..` follows the pattern (`/tmp/rep*` can be the checkout `/tmp/repo`)."""
+        parts = w.replace("\\", "/").split("/")
+        i = next(k for k, part in enumerate(parts) if _GLOB_RE.search(part))
+        if ".." in parts[i:]:
+            return False
+        folder = posixpath.normpath("/".join(parts[:i]) or "/")
+        home = posixpath.normpath(str(cwd).replace("\\", "/"))
+        holds = folder == "/" or home == folder or home.startswith(folder.rstrip("/") + "/")
+        return not holds and is_scratch(folder + "/_", cwd)
 
     def in_scratch(p: str, base: str | None) -> bool:
         w = where(p, base)
@@ -401,6 +415,8 @@ def _read(command: str, cwd: Path, here: str | None, depth: int) -> list[str] | 
             flag = next((i for i, w in enumerate(words[1:-1], 1) if re.fullmatch(r"-[a-z]*c[a-z]*", w)), None)
             if flag is None:
                 return None  # a script or stdin: what runs isn't in the text
+            if "$" in words[flag + 1]:
+                return None  # in double quotes the outer shell expands it first; shlex lost which quotes they were
             inner = _read(words[flag + 1], cwd, here, depth + 1)
             if inner is None:
                 return None
@@ -466,11 +482,12 @@ def mutating_outside_scratch(command: str, cwd: Path, shell: str = "Bash") -> li
 
     Parsed as a POSIX shell: a quoted string is one word, so `git commit` inside a script written with printf or in
     code handed to `bun -e` / `python -c` is text, not a command (a deliberate trade-off: such code that runs git
-    through os.system is not seen either). `bash -c` / `sh -lc` is read into. A `cd` joined by `&&` moves where the
-    following commands run; git's `-C` / `--git-dir` / `--work-tree` and rm/mv's paths say where a command acts; a
-    variable set earlier in the command is expanded (one whose value holds whitespace is not read: the shell splits
-    it). Scratch is `is_scratch`; `git push` counts unless its remote
-    is a scratch path.
+    through os.system is not seen either). `bash -c` / `sh -lc` is read into, unless its text holds a `$` (in double
+    quotes the outer shell expands it first). A `cd` joined by `&&` moves where the following commands run; git's
+    `-C` / `--git-dir` / `--work-tree` and rm/mv's paths say where a command acts; a variable set earlier in the
+    command is expanded (one whose value holds whitespace is not read: the shell splits it); a glob counts as scratch
+    only when the folder before its pattern is scratch and does not hold the checkout. Scratch is `is_scratch`;
+    `git push` counts unless its remote is a scratch path.
 
     It fails closed: the parser reads only an allow-list (_SAFE_HEADS, `&&` around a cd, plain words), and
     anything else keeps the plain match over the whole text: PowerShell, unparseable text, `$(...)`, a here-doc (but

@@ -163,12 +163,39 @@ ROWS: list[tuple[str, bool, str]] = [
     (f'D="{SCR}/a"; rm -rf $D', False, "control: a quoted value with no whitespace"),
     (f"D={SCR}/a && rm -rf $D", False, "control: an unquoted value"),
     (f'rm -rf "{SCR}/my dir"', False, "control: a quoted literal path with a space is one word"),
+    (f'D="{SCR}/my dir"; rm -rf "$D"', True,
+     "fail closed: a quoted use of a spaced value is tagged too (shlex drops the quotes, so it reads as unquoted)"),
+    # review of #281, F1: the outer shell expands a double-quoted bash -c payload before the inner shell runs
+    ('D=/home/user/repo/src; bash -c "D=/tmp/a; rm -rf $D"', True, "the outer $D, not the inner, reaches rm"),
+    ('bash -c "USER=/tmp/a; rm -rf $USER"', True, "an inherited variable expanded by the outer shell"),
+    (f"bash -c 'D={SCR}/a; rm -rf $D'", True,
+     "fail closed: single quotes would keep $D for the inner shell, but shlex drops which quotes they were"),
+    (f"bash -c 'rm -rf {SCR}/a'", False, "control: a payload with no $"),
+    # review of #281, F2: the shell expands an unquoted glob into other words; the pattern text is not a path
+    ("rm -rf /home/user/rep?/scratchpad/x", True, "a glob before the scratchpad marker matches the checkout"),
+    (f"rm -rf {SCR}/*/../../../../../../home/user/repo", True, "a .. after the glob"),
+    (f"rm -rf {SCR}/*.pyc", False, "control: a glob inside a scratch folder"),
+    (f"cd {SCR} && rm -rf ./*", False, "control: a relative glob after a cd into scratch"),
+]
+
+# review of #281, F2: a checkout under a temp root, a setup is_scratch supports (its docstring)
+TMP_CWD = Path("/tmp/repo")
+TMP_ROWS: list[tuple[str, bool, str]] = [
+    ("rm -rf /tmp/rep*", True, "the glob matches the checkout itself"),
+    ("rm -rf /tmp/*", True, "a glob over the checkout's parent"),
+    ("D=/tmp/*; rm -rf $D", True, "the glob through a variable, expanded at the use"),
+    ("rm -rf /tmp/other/*", False, "control: a glob in a temp folder that does not hold the checkout"),
 ]
 
 
 @pytest.mark.parametrize("command,counts,why", ROWS, ids=[r[2] for r in ROWS])
 def test_mutating_outside_scratch(command: str, counts: bool, why: str) -> None:
     assert bool(A.mutating_outside_scratch(command, CWD)) is counts, why
+
+
+@pytest.mark.parametrize("command,counts,why", TMP_ROWS, ids=[r[2] for r in TMP_ROWS])
+def test_mutating_outside_scratch_checkout_under_tmp(command: str, counts: bool, why: str) -> None:
+    assert bool(A.mutating_outside_scratch(command, TMP_CWD)) is counts, why
 
 
 def test_powershell_keeps_the_plain_match() -> None:
