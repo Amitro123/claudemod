@@ -177,11 +177,14 @@ WIN_TEMP_RE = re.compile(r"^[a-z]:/users/[^/]+/appdata/local/temp/|^[a-z]:/windo
 UNEXPANDED_TEMP_RE = re.compile(r"^(\$env:temp|%temp%|\$tmpdir|\$\{tmpdir\}|\$temp)(/|$)", re.I)
 
 
-def _fold(p: str) -> str:
-    """A path as the file system compares it: normalized, in lower case (macOS and Windows ignore case), and with
-    macOS's `/private/tmp` and `/private/var` read as the `/tmp` and `/var` that link to them."""
-    n = posixpath.normpath(p.replace("\\", "/")).lower()
-    return n[len("/private"):] if re.match(r"^/private/(tmp|var)(/|$)", n) else n
+def _fold(p: str, lower: bool = False) -> str:
+    """A path normalized, with macOS's `/private/tmp` and `/private/var` read as the `/tmp` and `/var` that link to
+    them; in lower case when asked (macOS and Windows ignore case, Linux doesn't). Lower case is used only where it
+    can tag more, never less: comparing with the checkout, and a Windows drive path."""
+    n = posixpath.normpath(p.replace("\\", "/"))
+    if lower:
+        n = n.lower()
+    return n[len("/private"):] if re.match(r"^/private/(tmp|var)(/|$)", n, re.I if lower else 0) else n
 
 
 def is_scratch(p: str, cwd: Path | None = None) -> bool:
@@ -198,14 +201,18 @@ def is_scratch(p: str, cwd: Path | None = None) -> bool:
             norm = posixpath.normpath(raw)
             return not norm.startswith("..") and norm.split("/")[0] == ".inspector-run"
         raw = str(cwd).replace("\\", "/").rstrip("/") + "/" + raw
-    low = _fold(raw).rstrip("/") + "/"
+    low = _fold(raw, lower=True).rstrip("/") + "/"
     if cwd is not None:
-        base = _fold(str(cwd)).rstrip("/") + "/"
+        base = _fold(str(cwd), lower=True).rstrip("/") + "/"
         if low.startswith(base):
             return low[len(base):].split("/")[0] == ".inspector-run"
-    if WIN_TEMP_RE.match(low) or any(low.startswith(r) for r in TEMP_ROOTS):
+    if WIN_TEMP_RE.match(low):
         return True
-    return "/scratchpad/" in low or "/.inspector-run/" in low
+    # A POSIX path keeps its case: on Linux `/TMP` and `ScratchPad` are other folders (#281 round 3, F2).
+    kept = _fold(raw).rstrip("/") + "/"
+    if any(kept.startswith(r) for r in TEMP_ROOTS):
+        return True
+    return "/scratchpad/" in kept or "/.inspector-run/" in kept
 
 
 _SEPARATORS = {"&&", "||", ";", "|", "&", "\n"}
@@ -232,7 +239,9 @@ _SAFE_HEADS = {"cd", "git", "rm", "mv", "mkdir", "cp", "touch", "ls", "cat", "tr
 _NAMING_HEADS = _SAFE_HEADS - {"cd", "git", "rm", "mv"} - {"bun", "node", "deno", "python", "python3", "ruby", "perl"}
 # Variables a command may not set and still be read: they move cd or git.
 _MOVING_VARS = {"PWD", "OLDPWD", "HOME", "CDPATH", "IFS", "PATH"}
-_GLOB_RE = re.compile(r"[*?\[]")
+# Glob characters, zsh's too (`~ # ^` with extendedglob, `<->` always), and `>` (a redirect with no space stays in
+# the word): a path holding one is not read (#281 round 3).
+_GLOB_RE = re.compile(r"[*?\[~#^<>]")
 _ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 
 
@@ -374,8 +383,8 @@ def _read(command: str, cwd: Path, here: str | None, depth: int) -> list[str] | 
         if e is None or e.startswith("~") or ("$" in e and not UNEXPANDED_TEMP_RE.match(e)):
             return None
         w = e if e.startswith("/") or re.match(r"^[A-Za-z]:[\\/]", e) else posixpath.join(base or str(cwd), e)
-        # A glob is not read: what it matches depends on the file system (case, `/private/tmp`, `.*` meeting `..`
-        # before bash 5.2, zsh's own rules), which two review rounds of #281 kept finding holes in. Keep the plain match.
+        # A glob is not read: what it matches depends on the file system and the shell (case, `/private/tmp`, `.*`
+        # meeting `..` before bash 5.2), which two review rounds of #281 kept finding holes in. Keep the plain match.
         return None if _GLOB_RE.search(w) else w
 
     def in_scratch(p: str, base: str | None) -> bool:
@@ -482,7 +491,7 @@ def mutating_outside_scratch(command: str, cwd: Path, shell: str = "Bash") -> li
     quotes the outer shell expands it first). A `cd` joined by `&&` moves where the following commands run; git's
     `-C` / `--git-dir` / `--work-tree` and rm/mv's paths say where a command acts; a variable set earlier in the
     command is expanded (one whose value holds whitespace is not read: the shell splits it); a path with a glob
-    (`*`, `?`, `[`) is not read, so it keeps the plain match. Scratch is `is_scratch`;
+    (`*`, `?`, `[`, zsh's `~ # ^ <`) or a `>` is not read, so it keeps the plain match. Scratch is `is_scratch`;
     `git push` counts unless its remote is a scratch path.
 
     It fails closed: the parser reads only an allow-list (_SAFE_HEADS, `&&` around a cd, plain words), and

@@ -188,6 +188,17 @@ ROWS: list[tuple[str, bool, str]] = [
     (f"rm -rf {SCR}/[.]*", True, "fail closed: a bracket can stand for the leading dot"),
     (f"rm -rf {SCR}/x/*.tmp", True, "fail closed: a * that can't match a dot name is still a glob"),
     (f"rm -rf {SCR}/x/a.tmp", False, "control: a plain name in the same folder"),
+    # review of #281 round 3, F1/F3: zsh's glob operators (`~ # ^` with extendedglob, `<->` always) are globs too
+    ("rm -rf /home/user/repo~x/scratchpad/y", True, "zsh: `a~b` is a glob that matches the checkout"),
+    # round 3, F2: Linux compares case, so /TMP and ScratchPad are not scratch; is_scratch folds only for the checkout
+    ("rm -rf /TMP/x", True, "Linux: /TMP is not /tmp"),
+    ("rm -rf /Var/Tmp/x", True, "Linux: /Var/Tmp is not /var/tmp"),
+    ("rm -rf /x/ScratchPad/y", True, "Linux: ScratchPad is not the host's scratchpad"),
+    ("rm -rf /HOME/USER/REPO/x", True, "control: the checkout in another case still counts"),
+    # round 3, the skeptic: a redirect written with no space stays in the word and writes into the checkout
+    ("rm -rf /tmp/a>/home/user/repo/f", True, "bash: `>` truncates a file in the checkout"),
+    ("mv /tmp/a /tmp/b>/home/user/repo/f", True, "the same as mv's last word"),
+    ("rm -rf /tmp/a /tmp/b", False, "control: two plain temp paths"),
 ]
 
 # review of #281, F2: a checkout under a temp root, a setup is_scratch supports (its docstring)
@@ -198,9 +209,13 @@ TMP_ROWS: list[tuple[str, bool, str]] = [
     ("D=/tmp/*; rm -rf $D", True, "the glob through a variable, expanded at the use"),
     ("rm -rf /tmp/other/*", True, "fail closed: a glob in a temp folder that does not hold the checkout"),
     ("rm -rf /tmp/other/x", False, "control: a plain path in that folder"),
-    # review of #281 round 2, F1/F4: case-insensitive file systems (macOS, Windows); is_scratch folds case too
+    # review of #281 round 2, F1/F4: case-insensitive file systems (macOS, Windows); is_scratch folds case for the checkout
     ("rm -rf /TMP/*", True, "the checkout's parent in another case"),
     ("rm -rf /TMP/rep*", True, "the checkout's own name in another case"),
+    # review of #281 round 3, F1/F3: zsh extendedglob
+    ("rm -rf /tmp/repo~x", True, "zsh: `repo~x` matches the checkout"),
+    ("rm -rf /tmp/repo#", True, "zsh: `o#` is zero or more o"),
+    ("rm -rf /tmp/^x", True, "zsh: `^x` is every name but x"),
 ]
 
 # review of #281 round 2: the checkout in other places. F1/F4: a Windows temp folder in another case; F2: macOS,
@@ -215,6 +230,8 @@ CWD_ROWS: list[tuple[str, str, bool, str]] = [
     ("/private/tmp/repo", "rm -rf /tmp/repo/x", True, "macOS: a path in the checkout through /tmp"),
     ("/tmp/repo", "rm -rf /private/tmp/repo/x", True, "macOS: the other way round"),
     ("/private/tmp/repo", "rm -rf /tmp/other/x", False, "control: macOS, another temp folder"),
+    ("/tmp/rep2", "rm -rf /tmp/rep<->", True, "zsh: the numeric range `<->` matches rep2, with no option (#281 round 3)"),
+    ("/tmp/rep2", "zsh -c 'rm -rf /tmp/rep<->'", True, "the same in a zsh -c payload"),
 ]
 
 
