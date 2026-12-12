@@ -1,1 +1,1 @@
-| 2026-12-12 | retro: agent-audit's scratch parser fails closed (review of #263) | 0 yes (4 of 4 answered; typesafe/jev-1.13, $0.0007; run on b60d821) | — (nothing flagged; the fail-open was found by the factory review, not by these four questions) |
+| 2026-12-12 | retro: agent-audit's scratch parser fails closed (review of #263) | 0 yes (4 of 4 answered; typesafe/jev-1.13, $0.0004; run on e49631f; first run on b60d821 also 0 yes) | — (nothing flagged; two rounds of fail-opens were found by the factory reviews, not by these four questions) |
