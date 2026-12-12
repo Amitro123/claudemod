@@ -207,7 +207,7 @@ _GIT_PATH_OPTS = {"-C", "--git-dir", "--work-tree"}
 _GIT_WORKTREE_SUBS = {"reset", "checkout", "clean", "restore", "merge", "rebase"}
 _GIT_VALUE_OPTS = {"-c", "--namespace", "--super-prefix", "--exec-path"}
 # `git -c` keys that can't point git elsewhere or run anything (core.worktree, core.hooksPath, alias.* can).
-_GIT_SAFE_CONFIG = ("user.", "init.", "commit.gpgsign", "tag.gpgsign", "advice.", "color.", "safe.directory",
+_GIT_SAFE_CONFIG = ("user.", "init.defaultbranch", "commit.gpgsign", "tag.gpgsign", "advice.", "color.", "safe.directory",
                     "core.quotepath", "core.autocrlf", "protocol.file.allow")
 # `git -C <dir> commit`: MUTATING_RE wants the subcommand right after `git`, so the plain match drops git's own
 # options first.
@@ -220,7 +220,10 @@ _INERT_HEADS = {"echo", "printf", "bun", "node", "deno", "python", "python3", "r
 # a variable) means the parser doesn't know what runs, and the whole command keeps the plain match.
 _SAFE_HEADS = {"cd", "git", "rm", "mv", "mkdir", "cp", "touch", "ls", "cat", "true", "false", "test", "[", "grep",
                "head", "tail", "wc", "sort", "uniq", "diff", "pwd", "tee", "sleep", "chmod", "basename",
-               "dirname"} | _INERT_HEADS
+               "dirname", "which", "stat"} | _INERT_HEADS
+# Safe heads that can't make a change MUTATING_RE names, whatever their words: `grep rm src`, `ls /usr/bin/mv` and
+# `echo use mv` name the commands without running them.
+_NAMING_HEADS = _SAFE_HEADS - {"cd", "git", "rm", "mv"} - {"bun", "node", "deno", "python", "python3", "ruby", "perl"}
 # Variables a command may not set and still be read: they move cd or git.
 _MOVING_VARS = {"PWD", "OLDPWD", "HOME", "CDPATH", "IFS", "PATH"}
 _ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
@@ -260,6 +263,8 @@ def _opaque(command: str) -> bool:
             continue
         elif ch in "(){}" or command.startswith("<<", i):
             return True
+        elif ch == "#" and (i == 0 or command[i - 1] in " \t\n;&|"):
+            return True  # a comment: an apostrophe in it would open a quote that hides the next lines
         i += 1
     return False
 
@@ -308,7 +313,7 @@ def _cat_heredocs(command: str) -> str | None:
     return "\n".join(out)
 
 
-def _segments(command: str) -> tuple[list[list[str]], list[str]] | None:
+def _segments(command: str) -> tuple[list[list[str]], list[str], list[tuple[str, str]]] | None:
     """The command's simple commands, as words with quotes removed, and the separators between them:
     `a && b | c` -> ([[a], [b], [c]], ["&&", "|"]). None when the shell can't parse it (an unbalanced quote)."""
     text = re.sub(r"(\d*[<>])&(\d+|-)", r"\1\2", command).replace("&>", ">")  # 2>&1 and &> are redirects
@@ -327,7 +332,8 @@ def _segments(command: str) -> tuple[list[list[str]], list[str]] | None:
             seps.append(w)
         else:
             segs[-1].append(w)
-    return [seg for seg in segs if seg], seps
+    return [seg for seg in segs if seg], seps, [(seps[i - 1] if i else "", seps[i] if i < len(seps) else "")
+                                                  for i, seg in enumerate(segs) if seg]
 
 
 def _read(command: str, cwd: Path, here: str | None, depth: int) -> list[str] | None:
@@ -339,7 +345,7 @@ def _read(command: str, cwd: Path, here: str | None, depth: int) -> list[str] | 
     parsed = _segments(command)
     if parsed is None:
         return None
-    segs, seps = parsed
+    segs, seps, around = parsed
     # A cd is followed only through `&&`: after `;`, `||`, a newline, `|` or `&`, a later command can run in the
     # checkout when the cd failed, was skipped or ran in a subshell.
     chain = all(s == "&&" for s in seps)
@@ -366,8 +372,10 @@ def _read(command: str, cwd: Path, here: str | None, depth: int) -> list[str] | 
         w = where(p, base)
         return w is not None and is_scratch(w, cwd)
 
-    for words in segs:
+    for words, (before, after) in zip(segs, around):
         if all(_ASSIGN_RE.match(w) for w in words) or words[0] == "export":
+            if before in ("&&", "||", "|", "&") or after in ("|", "&"):
+                return None  # it may not run, or runs in a subshell: the value can't be known
             for w in (words[1:] if words[0] == "export" else words):
                 name, eq, val = w.partition("=")
                 if w.startswith("-") or name.startswith("GIT_") or name in _MOVING_VARS:
@@ -438,12 +446,16 @@ def _read(command: str, cwd: Path, here: str | None, depth: int) -> list[str] | 
             if not scratch:
                 found.append(" ".join(words))
             continue
+        if head in _NAMING_HEADS:
+            continue
         inert = head in _INERT_HEADS
         joined = " ".join("_" if inert and re.search(r"\s", w) else w for w in words)
         if not _plain(joined):
             continue
         args = [w for w in words[1:] if not w.startswith("-")]
-        if head in ("rm", "mv") and args and all(in_scratch(a, here) for a in args):
+        # a flag that carries a path (`--target-directory=<dir>`, `-t<dir>`) is not read: the command counts
+        path_flag = any(w.startswith("-") and ("=" in w or "/" in w or re.match(r"^-[A-Za-z]*t.", w)) for w in words[1:])
+        if head in ("rm", "mv") and args and not path_flag and all(in_scratch(a, here) for a in args):
             continue
         found.append(" ".join(words))
     return found
