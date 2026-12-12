@@ -382,8 +382,8 @@ def _read(command: str, cwd: Path, here: str | None, depth: int) -> list[str] | 
                     return None
                 if eq:
                     e = expand(val)
-                    if e is None:
-                        return None
+                    if e is None or re.search(r"\s", e):
+                        return None  # the shell splits an unquoted $name on whitespace: one word here, several there
                     env[name] = e
             continue
         if _ASSIGN_RE.match(words[0]):
@@ -468,7 +468,8 @@ def mutating_outside_scratch(command: str, cwd: Path, shell: str = "Bash") -> li
     code handed to `bun -e` / `python -c` is text, not a command (a deliberate trade-off: such code that runs git
     through os.system is not seen either). `bash -c` / `sh -lc` is read into. A `cd` joined by `&&` moves where the
     following commands run; git's `-C` / `--git-dir` / `--work-tree` and rm/mv's paths say where a command acts; a
-    variable set earlier in the command is expanded. Scratch is `is_scratch`; `git push` counts unless its remote
+    variable set earlier in the command is expanded (one whose value holds whitespace is not read: the shell splits
+    it). Scratch is `is_scratch`; `git push` counts unless its remote
     is a scratch path.
 
     It fails closed: the parser reads only an allow-list (_SAFE_HEADS, `&&` around a cd, plain words), and

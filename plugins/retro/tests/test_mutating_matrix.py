@@ -152,6 +152,17 @@ ROWS: list[tuple[str, bool, str]] = [
     (f"cd {SCR} && cat > f <<'EOF'\ngit push\nEOF", True, "cat after && on the same line: not the read form"),
     (f"cat > {SCR}/f <<'EOF'\ngit push origin main", True, "no terminator line"),
     (f"echo \"x\ncat > {SCR}/f <<'EOF'\ny\" && git push\nEOF", True, "the cat line inside a quoted string"),
+    # inspector run of 2026-12-12 (case-2, L1): the shell splits an unquoted $VAR on whitespace, the parser
+    # expanded it as one word; a value holding whitespace is not read, so the plain match stands
+    ('D="/tmp/a /home/user/repo/x"; rm -rf $D', True, "a spaced value: rm runs on a checkout path too"),
+    (f'D="{SCR}/a /home/user/repo"; mv $D', True, "the same with mv"),
+    (f'D="{SCR}/a /home/user/repo" && rm -rf $D', True, "a spaced value after &&"),
+    (f'D="{SCR}/a\t/home/user/repo"; rm -rf $D', True, "a tab splits like a space"),
+    (f'export D="{SCR}/a /home/user/repo"; rm -rf $D', True, "the same through export"),
+    (f'D="{SCR}/r /home/user/repo"; git -C $D commit -m x', True, "a spaced value as git -C's path"),
+    (f'D="{SCR}/a"; rm -rf $D', False, "control: a quoted value with no whitespace"),
+    (f"D={SCR}/a && rm -rf $D", False, "control: an unquoted value"),
+    (f'rm -rf "{SCR}/my dir"', False, "control: a quoted literal path with a space is one word"),
 ]
 
 
