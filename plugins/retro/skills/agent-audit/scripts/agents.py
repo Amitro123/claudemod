@@ -374,21 +374,9 @@ def _read(command: str, cwd: Path, here: str | None, depth: int) -> list[str] | 
         if e is None or e.startswith("~") or ("$" in e and not UNEXPANDED_TEMP_RE.match(e)):
             return None
         w = e if e.startswith("/") or re.match(r"^[A-Za-z]:[\\/]", e) else posixpath.join(base or str(cwd), e)
-        return w if not _GLOB_RE.search(w) or glob_in_scratch(w) else None
-
-    def glob_in_scratch(w: str) -> bool:
-        """A glob the shell expands stays in scratch: the folder before its first pattern is scratch and does not
-        hold the checkout (`/tmp/rep*` can be the checkout `/tmp/repo`, `/TMP/*` too on macOS), and nothing after
-        it can be `..` (a literal `..`, or a part starting with `.` or `[`: before bash 5.2 `.*` matches `..`)."""
-        parts = w.replace("\\", "/").split("/")
-        i = next(k for k, part in enumerate(parts) if _GLOB_RE.search(part))
-        if any(part == ".." or (part[:1] in (".", "[") and part != ".") for part in parts[i:]):
-            return False
-        folder = _fold("/".join(parts[:i]) or "/")
-        home = _fold(str(cwd))
-        holds = folder in ("/", ".") or bool(re.fullmatch(r"[a-z]:", folder)) or home == folder or \
-            home.startswith(folder.rstrip("/") + "/")
-        return not holds and is_scratch(folder + "/_", cwd)
+        # A glob is not read: what it matches depends on the file system (case, `/private/tmp`, `.*` meeting `..`
+        # before bash 5.2, zsh's own rules), which two review rounds of #281 kept finding holes in. Keep the plain match.
+        return None if _GLOB_RE.search(w) else w
 
     def in_scratch(p: str, base: str | None) -> bool:
         w = where(p, base)
@@ -493,8 +481,8 @@ def mutating_outside_scratch(command: str, cwd: Path, shell: str = "Bash") -> li
     through os.system is not seen either). `bash -c` / `sh -lc` is read into, unless its text holds a `$` (in double
     quotes the outer shell expands it first). A `cd` joined by `&&` moves where the following commands run; git's
     `-C` / `--git-dir` / `--work-tree` and rm/mv's paths say where a command acts; a variable set earlier in the
-    command is expanded (one whose value holds whitespace is not read: the shell splits it); a glob counts as scratch
-    only when the folder before its pattern is scratch and does not hold the checkout. Scratch is `is_scratch`;
+    command is expanded (one whose value holds whitespace is not read: the shell splits it); a path with a glob
+    (`*`, `?`, `[`) is not read, so it keeps the plain match. Scratch is `is_scratch`;
     `git push` counts unless its remote is a scratch path.
 
     It fails closed: the parser reads only an allow-list (_SAFE_HEADS, `&&` around a cd, plain words), and

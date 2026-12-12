@@ -4,8 +4,7 @@
 - Fixed: `/retro:agent-audit` cleared two more commands the plain match tags. A double-quoted `bash -c` payload
   holding `$` was read with the inner shell's variables, but the outer shell expands it first. A glob such as
   `/tmp/rep*` or `/home/u/rep?/scratchpad/x` was checked as the pattern text, but the shell expands it into the
-  checkout. A `bash -c` text with `$` now keeps the plain match. A glob counts as scratch only when the folder
-  before its pattern is scratch and does not hold the checkout.
+  checkout. A `bash -c` text with `$` now keeps the plain match, and so does any path with a glob (`*`, `?`, `[`):
+  what a glob matches depends on the file system and the shell, so it is not read.
 - Fixed: `/retro:agent-audit` treated a path as the checkout only in the same letter case and spelling. Paths are
-  now compared in lower case, as macOS and Windows compare them, and `/private/tmp` is read as `/tmp`. A glob part
-  that can match `..` (`.*`, `.[.]`, as before bash 5.2) no longer counts as scratch.
+  now compared in lower case, as macOS and Windows compare them, and `/private/tmp` is read as `/tmp`.

@@ -171,11 +171,13 @@ ROWS: list[tuple[str, bool, str]] = [
     (f"bash -c 'D={SCR}/a; rm -rf $D'", True,
      "fail closed: single quotes would keep $D for the inner shell, but shlex drops which quotes they were"),
     (f"bash -c 'rm -rf {SCR}/a'", False, "control: a payload with no $"),
-    # review of #281, F2: the shell expands an unquoted glob into other words; the pattern text is not a path
+    # review of #281, F2: the shell expands an unquoted glob into other words; the pattern text is not a path. Two rounds
+    # found holes in modelling it (case, /private/tmp, .* meeting ..), so since round 3 any glob keeps the plain match
     ("rm -rf /home/user/rep?/scratchpad/x", True, "a glob before the scratchpad marker matches the checkout"),
     (f"rm -rf {SCR}/*/../../../../../../home/user/repo", True, "a .. after the glob"),
-    (f"rm -rf {SCR}/*.pyc", False, "control: a glob inside a scratch folder"),
-    (f"cd {SCR} && rm -rf ./*", False, "control: a relative glob after a cd into scratch"),
+    (f"rm -rf {SCR}/*.pyc", True, "fail closed: a glob inside a scratch folder is not read either (#281 round 3)"),
+    (f"rm -rf {SCR}/x.pyc", False, "control: the same path with no glob"),
+    (f"cd {SCR} && rm -rf ./*", True, "fail closed: a relative glob after a cd into scratch"),
     # review of #281 round 2, F3: before bash 5.2 (or with globskipdots off) `.*` and `.[.]` match `..`
     ("rm -rf /tmp/x/.*/.*/home/user/repo", True, "a .* pattern can be .."),
     ("rm -rf /tmp/x/.[.]/.[.]/home/user/repo", True, "a .[.] pattern can be .."),
@@ -184,7 +186,8 @@ ROWS: list[tuple[str, bool, str]] = [
     ("cd /tmp/x/.* && rm -rf ./.*/home/user/repo", True, "the same through a cd"),
     ("D=/tmp/x/.*/.*; rm -rf $D/home/user/repo", True, "the same through a variable"),
     (f"rm -rf {SCR}/[.]*", True, "fail closed: a bracket can stand for the leading dot"),
-    (f"rm -rf {SCR}/x/*.tmp", False, "control: a * that can't match a dot name"),
+    (f"rm -rf {SCR}/x/*.tmp", True, "fail closed: a * that can't match a dot name is still a glob"),
+    (f"rm -rf {SCR}/x/a.tmp", False, "control: a plain name in the same folder"),
 ]
 
 # review of #281, F2: a checkout under a temp root, a setup is_scratch supports (its docstring)
@@ -193,7 +196,8 @@ TMP_ROWS: list[tuple[str, bool, str]] = [
     ("rm -rf /tmp/rep*", True, "the glob matches the checkout itself"),
     ("rm -rf /tmp/*", True, "a glob over the checkout's parent"),
     ("D=/tmp/*; rm -rf $D", True, "the glob through a variable, expanded at the use"),
-    ("rm -rf /tmp/other/*", False, "control: a glob in a temp folder that does not hold the checkout"),
+    ("rm -rf /tmp/other/*", True, "fail closed: a glob in a temp folder that does not hold the checkout"),
+    ("rm -rf /tmp/other/x", False, "control: a plain path in that folder"),
     # review of #281 round 2, F1/F4: case-insensitive file systems (macOS, Windows); is_scratch folds case too
     ("rm -rf /TMP/*", True, "the checkout's parent in another case"),
     ("rm -rf /TMP/rep*", True, "the checkout's own name in another case"),
@@ -203,7 +207,9 @@ TMP_ROWS: list[tuple[str, bool, str]] = [
 # where /tmp is /private/tmp
 CWD_ROWS: list[tuple[str, str, bool, str]] = [
     ("C:/Users/u/AppData/Local/Temp/repo", "rm -rf c:/users/u/appdata/local/temp/*", True, "Windows: lower case"),
-    ("C:/Users/u/AppData/Local/Temp/repo", "rm -rf C:/Users/u/AppData/Local/Temp/other/*", False,
+    ("C:/Users/u/AppData/Local/Temp/repo", "rm -rf C:/Users/u/AppData/Local/Temp/other/*", True,
+     "fail closed: Windows, a glob in another temp folder"),
+    ("C:/Users/u/AppData/Local/Temp/repo", "rm -rf C:/Users/u/AppData/Local/Temp/other/x", False,
      "control: Windows, another temp folder"),
     ("/private/tmp/repo", "rm -rf /tmp/*", True, "macOS: /tmp is the checkout's /private/tmp"),
     ("/private/tmp/repo", "rm -rf /tmp/repo/x", True, "macOS: a path in the checkout through /tmp"),
