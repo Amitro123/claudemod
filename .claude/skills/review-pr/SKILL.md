@@ -20,9 +20,14 @@ when_to_use: "The user asks for a review of a PR before it merges: 'תבדוק �
 
 1. **Start** `mcp__factory__review` with a `focus` that states what the PR must do and must not break, in the PR's
    own terms (the invariant, the boundary cases). The person approves the checks; say so and wait.
-2. **Wait** for the record to finish: `R=$(ls -d .factory/review-pr-<n>-*.record | tail -1); until ls $R | grep -q review-findings; do sleep 5; done`.
-   Reviewer and skeptic reports arrive before it; read them, change nothing yet.
-3. **Take the findings from the record**, `$R/NN-review-findings.md` (the highest number): its `F1`, `F2` … are the
+2. **Wait by ending the turn.** The factory sends its findings as a message, and that message starts the next turn;
+   a plugin's message waits for the turn to end, so polling the record in the same turn handles the findings first
+   and the message then arrives as a late copy (every review of 2026-12-11 and 2026-12-12). Reviewer and skeptic
+   reports arrive before it; read them, change nothing yet. When no message came (the session restarted, as on #273
+   and #265), `mcp__factory__status` says whether the review still runs; a review that died with the session left a
+   record with only `run.json` and never finishes: say so and start it again on the person's yes.
+3. **Take the findings from the record**, `R=$(ls -d .factory/review-pr-<n>-*.record | tail -1)` (the folder the
+   message's last line names), `$R/NN-review-findings.md` (the highest number): its `F1`, `F2` … are the
    ids the factory records outcomes under. The skeptic numbers its own list differently; never report by its numbers.
 4. **Check each finding against the code** before acting: reproduce it with a probe (fake values), or show from
    the code that it doesn't hold. A finding the skeptic refuted is left, unless the code says otherwise.
@@ -40,8 +45,8 @@ when_to_use: "The user asks for a review of a PR before it merges: 'תבדוק �
      round-1 finding no later round raised again stayed open until an inspector run.
 6. **Report** `mcp__factory__control` action `findings`, with `run` the review's slug (its record's folder name
    without `.record`), one outcome per id of step 3: `fixed` (the commit and the
-   row), `not-a-bug` (why: the code, a test, a design choice), `wont-fix` (where it is tracked instead). A late copy
-   of the notice arriving after this is already handled: say so in one line, change nothing.
+   row), `not-a-bug` (why: the code, a test, a design choice), `wont-fix` (where it is tracked instead). A copy of the
+   notice arriving after this (step 2 was polled) is already handled: say so in one line, change nothing.
 7. **Push, then record** on the PR, as a comment: the reviewed SHA and the base; the checks; each reviewer's verdict;
    each finding and what became of it; the commit that holds the fixes, noting that the review is about the older
    commit. Mark a draft ready only now: `gh api -X POST repos/<owner>/<name>/pulls/<n>/ccr/ready_for_review`.
