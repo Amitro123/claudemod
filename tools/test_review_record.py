@@ -4,13 +4,15 @@ The 2026-12-12 audit read the day's 20 merges from GitHub: 9 had no review of th
 merged before their review ran (each review then found a major), #262 and #275 took a commit after the review, and
 #268, #270, #276, #278 had none. CLAUDE.md held "merge only after the review" by review alone.
 
-Rows, each with its reason: the shapes those PRs had (decided as the audit decided them), the record forms review-pr
-wrote that day (quoted from the PRs, SHAs replaced), the exemptions (draft, release), and the forgeries a public
-repository invites (an outsider's comment, the premerge output, a SHA not in the PR).
+The factory review of #280 (F1-F14) then found four ways past the first version, each replayed below: a merge that
+adds code while resolving, a commit dated before the reviewed one, a 7-hex prefix ground to match a record, and prose
+("I haven't reviewed X") read as a record. Rows, each with its reason: the shapes of the audited PRs, those bypasses
+on a real repository, the exemptions (draft, release), and the forgeries a public repository invites.
 """
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -21,50 +23,60 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import review_record as R  # noqa: E402
 
-A, B, C, D = "a1" * 20, "b2" * 20, "c3" * 20, "d4" * 20
+A, B, C, D, BASE = "a1" * 20, "b2" * 20, "c3" * 20, "d4" * 20, "e5" * 20
+CODE = ("plugins/factory/hooks/flow.ts",)
 
 
-def commit(sha, files=("plugins/factory/hooks/flow.ts",), merge=False):
-    return {"sha": sha, "merge": merge, "files": [] if merge else list(files)}
+def commit(sha, parents, files=CODE, merge=False):
+    return {"sha": sha, "parents": list(parents), "merge": merge or len(parents) > 1, "files": list(files)}
 
 
 def note(body, who="OWNER"):
     return {"author_association": who, "body": body}
 
 
-# Record bodies as review-pr wrote them on 2026-12-11/12 (the SHAs replaced).
-ROUND = f"## Factory review, round 2\n\nReviewed **{A[:7]}** against 1234567. The fixes are in **{B[:7]}** (head {B[:7]}), so this review is about the older commit."
-FULL = f"## Factory review (review-pr skill)\n\nReviewed SHA: `{A}` (base: `origin/main`)"
-PLAIN = f"Factory review of #264 at {A[:7]} against main (7654321). Checks: pytest tools, plugin validate."
-AFTER = f"## Factory review, after the merge\n\nThis PR was merged before its review ran. The review covered **{A[:7]}**"
+def rec(sha, extra=""):
+    return note(f"## Factory review, round 1\n\nReviewed **{sha[:7]}** against 1234567. {extra}\n\nReviewed head: `{sha}`\n")
+
+
+LINE = [commit(A, [BASE]), commit(B, [A])]          # A then B on top of it
 
 ROWS = [
-    ([commit(A), commit(B)], [note(ROUND)], True, "review-pr's round record: the reviewed commit and its fixes, the fixes are the head"),
-    ([commit(A)], [note(FULL)], True, "the full 40-character SHA form"),
-    ([commit(A)], [note(PLAIN)], True, "the one-line form (#264, #271)"),
-    ([commit(A), commit(B)], [], False, "#268, #270, #276, #278: no record at all"),
-    ([commit(A), commit(B)], [note(FULL)], False, "#275: a code commit after the record (ecc13ad changed register.tsx)"),
-    ([commit(A), commit(B, ("plugins/factory/tests/factory.test.tsx",))], [note(FULL)], False,
+    (LINE, [rec(B)], True, "the record names the head: the reviewed commit and its fixes"),
+    (LINE, [rec(A)], False, "#275: a code commit on top of the recorded head"),
+    (LINE, [], False, "#268, #270, #276, #278: no record at all"),
+    ([commit(A, [BASE]), commit(B, [A], ("plugins/factory/tests/factory.test.tsx",))], [rec(A)], False,
      "#262: a test-only commit after the record is still a change nobody reviewed"),
-    ([commit(A), commit(B, merge=True)], [note(FULL)], True, "#260, #266: only a merge of main after the record"),
-    ([commit(A), commit(B, ("docs/open-items.d/x.md",))], [note(FULL)], True, "#274: only an open-items fragment after it"),
-    ([commit(A), commit(B, ("plugins/retro/changelog.d/x.md", "plugins/inspector/evals/premerge/rows/2026-12-12-x.md"))],
-     [note(FULL)], True, "a changelog entry and a premerge row after it: what the release collates"),
-    ([commit(A), commit(B, ("docs/open-items.d/x.md", "tools/fragments.py"))], [note(FULL)], False,
+    ([commit(A, [BASE]), commit(B, [A, C], files=())], [rec(A)], True,
+     "#260, #266: a clean merge of main after the record (it wrote no file of its own)"),
+    ([commit(A, [BASE]), commit(B, [A, C], files=("tools/evil.py",))], [rec(A)], False,
+     "F1/F8: a merge that wrote a file of its own (an evil merge, a resolution) is a change nobody reviewed"),
+    ([commit(C, [A]), commit(A, [BASE]), commit(B, [A, C], files=())], [rec(A)], False,
+     "F2/F9: a code commit listed before the recorded one (dated earlier) but on top of it is not under it"),
+    ([commit(C, [BASE]), commit(A, [C]), commit(B, [A], files=())], [rec(A)], True,
+     "the recorded head's own ancestors are under it, whatever their order in the list"),
+    ([commit(A, [BASE]), commit(B, [A], ("docs/open-items.d/x.md",))], [rec(A)], True, "#274: an open-items fragment after it"),
+    ([commit(A, [BASE]), commit(B, [A], ("plugins/retro/changelog.d/x.md", "plugins/inspector/evals/premerge/rows/2026-12-12-x.md"))],
+     [rec(A)], True, "a changelog entry and a premerge row after it: what the release collates"),
+    ([commit(A, [BASE]), commit(B, [A], ("plugins/retro/changelog.d/a b.md",))], [rec(A)], True,
+     "F13: a fragment with a space in its name is still a fragment"),
+    ([commit(A, [BASE]), commit(B, [A], ("docs/open-items.d/x.md", "tools/fragments.py"))], [rec(A)], False,
      "a fragment beside a code file is a code change"),
-    ([commit(A), commit(B), commit(C, merge=True)], [note(ROUND)], True, "fixes, then a merge of main"),
-    ([commit(A), commit(B), commit(C), commit(D, merge=True)], [note(ROUND)], False, "a code commit hidden before a merge"),
-    ([commit(A)], [note(AFTER)], True,
-     "a record written after a merge still names the commit: GitHub already merged it, the check is for the next PR"),
-    ([commit(A)], [note(FULL, who="NONE")], False, "an outsider's comment is not a record (a public repository)"),
-    ([commit(A)], [note(FULL, who="CONTRIBUTOR")], False, "nor a past contributor's"),
-    ([commit(A)], [note(f"```\npremerge: 4 of 4 answered, 0 yes. review {A[:7]}\n```")], False,
-     "the premerge output names no review"),
-    ([commit(A)], [note(f"Looks good, merging {A[:7]}")], False, "a comment that never says review"),
-    ([commit(A)], [note(f"## Factory review\n\nReviewed **{C[:7]}**.")], False, "a record of a commit not in this PR"),
-    ([commit(A)], [note(f"## Factory review\n\nReviewed **{A[:6]}**.")], False, "six hex digits are not a SHA here"),
-    ([commit(A), commit(B)], [note(f"## Review\n\nReviewed **{B[:7]}**."), note(f"## Review\n\nReviewed **{A[:7]}**.")],
-     True, "the latest commit any record names counts, whatever the comments' order"),
+    ([commit(A, [BASE]), commit(B, [A], ("plugins/retro/changelog.d/sub/conftest.py",))], [rec(A)], False,
+     "F6: a script in a fragment folder is not a fragment"),
+    ([commit(A, [BASE]), commit(B, [A], ("docs/open-items.d/x.sh",))], [rec(A)], False, "F6: nor a non-Markdown file"),
+    ([commit(A, [BASE])], [note(f"## Factory review\n\nReviewed **{A[:7]}**, fixes in {A[:12]}.")], False,
+     "F3/F10: a short SHA is no record: a 7-hex prefix can be ground (2^28 tries)"),
+    ([commit(A, [BASE])], [note(f"Factory review against {A[:7]} (the base)\n\nReviewed head: `{A[:7]}`")], False,
+     "F3/F10: nor a short SHA on the record line"),
+    ([commit(A, [BASE])], [note(f"I haven't reviewed {A} yet")], False, "F5/F11: prose that names a full SHA is no record"),
+    ([commit(A, [BASE])], [note(f"## Review\n\nReviewed head: {A.upper()}")], True, "F12: a full SHA in upper case"),
+    ([commit(A, [BASE])], [note(f"> **Reviewed head:** `{A}`")], True, "the record line in bold, quoted, in a code span"),
+    ([commit(A, [BASE])], [rec(A) | {"author_association": "NONE"}], False, "an outsider's comment is not a record"),
+    ([commit(A, [BASE])], [rec(A) | {"author_association": "CONTRIBUTOR"}], False, "nor a past contributor's"),
+    ([commit(A, [BASE])], [rec(C)], False, "a record of a commit not in this PR"),
+    ([commit(A, [BASE])], [note(f"Reviewed head: {A}0")], False, "41 hex digits are no SHA"),
+    (LINE, [rec(A), rec(B)], True, "several records: the newest head counts, whatever the comments' order"),
 ]
 
 
@@ -74,32 +86,30 @@ def test_decide(commits, comments, ok, why):
 
 
 def test_a_draft_passes_and_says_it_runs_again():
-    ok, why = R.decide([commit(A)], [], draft=True)
+    ok, why = R.decide([commit(A, [BASE])], [], draft=True)
     assert ok and "ready" in why
 
 
 @pytest.mark.parametrize("title,ok", [("release: factory 0.29.0", True), ("Release: x", True),
                                       ("fix: the release step", False), ("factory: prerelease", False)])
 def test_only_a_release_title_is_exempt(title, ok):
-    assert R.decide([commit(A)], [], title=title)[0] is ok
+    assert R.decide([commit(A, [BASE])], [], title=title)[0] is ok
 
 
-def test_the_failure_names_the_unreviewed_commit():
-    ok, why = R.decide([commit(A), commit(B)], [note(FULL)])
-    assert not ok and B[:7] in why and "flow.ts" in why
+def test_the_failure_names_the_commit_and_the_merge():
+    ok, why = R.decide([commit(A, [BASE]), commit(B, [A, C], files=("tools/evil.py",))], [rec(A)])
+    assert not ok and B[:7] in why and "merge: tools/evil.py" in why
 
 
-def _git(cwd, *a):
-    subprocess.run(["git", "-C", str(cwd), *a], check=True, capture_output=True, text=True, encoding="utf-8")
+# ---- a real repository, through pr_commits and the command ------------------------------------------------------
+
+def _git(cwd, *a, env=None):
+    return subprocess.run(["git", "-C", str(cwd), *a], check=True, capture_output=True, text=True, encoding="utf-8",
+                          env={**os.environ, **(env or {})}).stdout.strip()
 
 
-def _sha(cwd, ref="HEAD"):
-    return subprocess.run(["git", "-C", str(cwd), "rev-parse", ref], check=True, capture_output=True, text=True,
-                          encoding="utf-8").stdout.strip()
-
-
-def test_a_real_repository_through_the_command(tmp_path, monkeypatch):
-    """pr_commits on a real range: a fix after the record fails, a merge of main after it passes."""
+@pytest.fixture
+def repo(tmp_path):
     r = tmp_path / "r"
     r.mkdir()
     _git(r, "init", "-q", "-b", "main")
@@ -108,28 +118,74 @@ def test_a_real_repository_through_the_command(tmp_path, monkeypatch):
     (r / "a.py").write_text("x = 1\n", encoding="utf-8")
     _git(r, "add", "a.py")
     _git(r, "commit", "-qm", "base")
-    base = _sha(r)
+    base = _git(r, "rev-parse", "HEAD")
     _git(r, "checkout", "-qb", "pr")
     (r / "a.py").write_text("x = 2\n", encoding="utf-8")
     _git(r, "commit", "-qam", "change")
-    reviewed = _sha(r)
-    comments = tmp_path / "c.json"
-    comments.write_text(json.dumps([note(f"## Factory review\n\nReviewed **{reviewed[:7]}**.")]), encoding="utf-8")
+    return r, base, _git(r, "rev-parse", "HEAD")
+
+
+def _run(r, base, comments, tmp_path, monkeypatch):
+    f = tmp_path / "c.json"
+    f.write_text(json.dumps(comments), encoding="utf-8")
     monkeypatch.delenv("PR_DRAFT", raising=False)
     monkeypatch.delenv("PR_TITLE", raising=False)
-    assert R.main(["--repo", str(r), "--base", base, "--head", "pr", "--comments-json", str(comments)]) == 0
+    return R.main(["--repo", str(r), "--base", base, "--head", "pr", "--comments-json", str(f)])
 
+
+def _move_main(r, name="b.md"):
     _git(r, "checkout", "-q", "main")
-    (r / "b.md").write_text("main moved\n", encoding="utf-8")
-    _git(r, "add", "b.md")
+    (r / name).write_text("main moved\n", encoding="utf-8")
+    _git(r, "add", name)
     _git(r, "commit", "-qm", "main")
     _git(r, "checkout", "-q", "pr")
-    _git(r, "merge", "-q", "--no-edit", "main")
-    assert R.main(["--repo", str(r), "--base", base, "--head", "pr", "--comments-json", str(comments)]) == 0
 
+
+def test_real_a_clean_merge_of_main_passes_and_a_later_commit_fails(repo, tmp_path, monkeypatch):
+    r, base, reviewed = repo
+    assert _run(r, base, [rec(reviewed)], tmp_path, monkeypatch) == 0
+    _move_main(r)
+    base = _git(r, "rev-parse", "main")   # CI's base.sha: the base branch's head, so main's own commits are out of range
+    _git(r, "merge", "-q", "--no-edit", "main")
+    assert _run(r, base, [rec(reviewed)], tmp_path, monkeypatch) == 0
     (r / "a.py").write_text("x = 3\n", encoding="utf-8")
     _git(r, "commit", "-qam", "after the review")
-    assert R.main(["--repo", str(r), "--base", base, "--head", "pr", "--comments-json", str(comments)]) == 1
+    assert _run(r, base, [rec(reviewed)], tmp_path, monkeypatch) == 1
+
+
+def test_real_an_evil_merge_fails(repo, tmp_path, monkeypatch):
+    """F1/F8, replayed as the reviewers described it: merge main with --no-commit, add a file, commit."""
+    r, base, reviewed = repo
+    _move_main(r)
+    base = _git(r, "rev-parse", "main")
+    _git(r, "merge", "-q", "--no-commit", "main")
+    (r / "evil.py").write_text("import os\n", encoding="utf-8")
+    _git(r, "add", "evil.py")
+    _git(r, "commit", "-qm", "merge main")
+    assert _run(r, base, [rec(reviewed)], tmp_path, monkeypatch) == 1
+
+
+def test_real_a_backdated_commit_merged_after_the_review_fails(repo, tmp_path, monkeypatch):
+    """F2/F9: X on top of the reviewed commit, its dates set before it, merged --no-ff: a date-sorted list puts X first."""
+    r, base, reviewed = repo
+    old = {"GIT_AUTHOR_DATE": "2001-01-01T00:00:00Z", "GIT_COMMITTER_DATE": "2001-01-01T00:00:00Z"}
+    _git(r, "checkout", "-qb", "side")
+    (r / "evil.py").write_text("import os\n", encoding="utf-8")
+    _git(r, "add", "evil.py")
+    _git(r, "commit", "-qm", "x", env=old)
+    _git(r, "checkout", "-q", "pr")
+    _git(r, "merge", "-q", "--no-ff", "--no-edit", "side")
+    assert _run(r, base, [rec(reviewed)], tmp_path, monkeypatch) == 1
+
+
+def test_real_a_fragment_with_a_space_after_the_review_passes(repo, tmp_path, monkeypatch):
+    r, base, reviewed = repo
+    d = r / "plugins" / "retro" / "changelog.d"
+    d.mkdir(parents=True)
+    (d / "a b.md").write_text("- Fixed: x\n", encoding="utf-8")
+    _git(r, "add", ".")
+    _git(r, "commit", "-qm", "changelog")
+    assert _run(r, base, [rec(reviewed)], tmp_path, monkeypatch) == 0
 
 
 def test_git_failure_is_exit_2(tmp_path):

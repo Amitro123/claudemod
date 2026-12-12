@@ -36,7 +36,8 @@ jobs:
 
   # CLAUDE.md "Merge only after the review": a PR marked ready carries a review record naming its head (review-pr
   # step 7), and nothing but merges of main or fragments came after it. A draft passes and runs again when marked
-  # ready. It blocks a merge only once this check is a required status check (Settings, Branches).
+  # ready. It blocks a merge only once this check is a required status check (Settings, Branches). A PR that edits this
+  # file runs its own version of the job (GitHub takes the workflow from the PR): an open item.
   review-record:
     runs-on: ubuntu-latest
     permissions:
@@ -47,7 +48,16 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - run: python3 tools/review_record.py --base "$BASE_SHA" --head "$HEAD_SHA" --pr "$PR" --gh-repo "$GH_REPO"
+      # The checker comes from the base, never from the PR it judges: a PR that edits it would pass itself. Only the PR
+      # that adds it, before the base has it, runs its own copy.
+      - run: |
+          if git cat-file -e "$BASE_SHA:tools/review_record.py" 2>/dev/null; then
+            git show "$BASE_SHA:tools/review_record.py" > "$RUNNER_TEMP/review_record.py"
+          else
+            echo "The base has no tools/review_record.py yet: running this PR's copy."
+            cp tools/review_record.py "$RUNNER_TEMP/review_record.py"
+          fi
+          python3 "$RUNNER_TEMP/review_record.py" --base "$BASE_SHA" --head "$HEAD_SHA" --pr "$PR" --gh-repo "$GH_REPO"
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}

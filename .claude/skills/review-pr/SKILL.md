@@ -50,9 +50,9 @@ when_to_use: "The user asks for a review of a PR before it merges: 'תבדוק �
    notice arriving after this (step 2 was polled) is already handled: say so in one line, change nothing.
 7. **Push, then record** on the PR, as a comment: the reviewed SHA and the base; the checks; each reviewer's verdict;
    each finding and what became of it; the commit that holds the fixes, noting that the review is about the older
-   commit. The comment says "review" in its first lines and names the head as pushed: CI's `tools/review_record.py`
-   passes a ready PR only when a record names its head, or a commit after which only merges of main and fragments
-   came. A push after the record needs a new record. Mark a draft ready only now: `gh api -X POST repos/<owner>/<name>/pulls/<n>/ccr/ready_for_review`.
+   commit. End it with a line of its own, `Reviewed head: <git rev-parse HEAD>`: the full SHA of the head as pushed
+   with the fixes. CI's `tools/review_record.py` passes a ready PR only when such a line names its head, or a commit
+   under which nothing but clean merges and Markdown fragments came. A push after the record needs a new record. Mark a draft ready only now: `gh api -X POST repos/<owner>/<name>/pulls/<n>/ccr/ready_for_review`.
 8. **Offer the fix its own look.** When the fixes are more than test rows, say so and offer a review of the fix
    commit alone (`mcp__factory__review` with `base` the reviewed SHA: round 2 of #258 cost $0.89 against $1.74 for
    the first). Start it only on the person's yes, as the factory's notice asks, and only after step 6: `findings`

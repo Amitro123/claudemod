@@ -64,9 +64,10 @@ Each rule is marked:
   pre-merge check prints `the diff was cut at 40k characters` when it was. Such a review says which part it
   read; the rest gets its own review, or the PR is split.
 - **[CI] Merge only after the review.** A PR is marked ready only after its factory review is recorded on it
-  (review-pr step 7), and the record names its head. `hygiene.yml` runs `tools/review_record.py` on every PR (a draft and
-  a `release:` pass): a commit after the record, other than a merge of main or a fragment, fails it. On 2026-12-12, 9 of
-  the day's 20 merges had no review of the commit that merged.
+  (review-pr step 7), with a `Reviewed head: <full sha>` line naming its head. `hygiene.yml` runs `tools/review_record.py`
+  (taken from the base) on every PR; a draft and a `release:` pass. A commit not under the recorded head, other than a
+  clean merge or a Markdown fragment, fails it. It shows the process ran; it is not an authorisation (the owner can
+  always write the line). On 2026-12-12, 9 of the day's 20 merges had no review of the commit that merged.
 - **[review] The reviewed commit and the evidence.** A review records the commit it reviewed (its SHA) and what
   it ran: the commands, and how many tests passed or which reproduction it tried. A push after the review makes
   that review about an older commit; say so, or review again.
