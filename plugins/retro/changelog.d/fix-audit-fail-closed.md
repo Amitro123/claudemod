@@ -4,4 +4,6 @@
   `git push` from a scratch clone. It now reads only an allow-list: known heads, a cd joined by `&&`, plain
   words, and a line that is only `cat > <path> <<'EOF'`. Anything else keeps the plain match, so it never tags
   less than the plain match does. Scratch scripts with loops or `$(...)` are tagged again, as they were before the
-  previous fix. `git checkout -- <path>` was never matched (the `\b` after `--`), and now it is.
+  previous fix. `git checkout -- <path>`, `mv ./a ./b`, `mv -f`, `rm -fr` and `rm -f` were never matched (a `\b`
+  after a non-word character), and now they are. `git --git-dir=<scratch>` with no `--work-tree` counts for
+  `reset`, `checkout` and `clean`, whose work tree is where the command runs.
