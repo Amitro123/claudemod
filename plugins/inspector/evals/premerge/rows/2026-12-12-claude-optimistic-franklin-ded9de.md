@@ -1,1 +1,1 @@
-| 2026-12-12 | retro: agent-audit does not read a variable whose value holds whitespace | 0 yes (4 of 4 answered; typesafe/jev-1.13, $0.0005; run on 3ff0f28) | — (nothing flagged; a one-line guard in the parser, table rows, the case file) |
+| 2026-12-12 | retro: agent-audit does not read a variable whose value holds whitespace | 0 yes (4 of 4 answered; typesafe/jev-1.13, $0.0008; run on 3ff0f28, rerun on 29cee34 after review rounds 1-3) | — (nothing flagged in either run; the three factory review rounds found the parser's holes, which the four questions don't cover) |
