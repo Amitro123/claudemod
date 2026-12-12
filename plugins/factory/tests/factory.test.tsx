@@ -2928,6 +2928,9 @@ describe('/factory review: the reviewers alone, on the change in your checkout',
     expect(w.sent.at(-1)).toMatch(/^The factory's reviewers \(security, code\) reviewed the change in \/repo against def999/)
     expect(w.sent.at(-1)).toContain('Fix each of these in the checkout, then say what you changed:\n- F2 code [major] src/mw.ts:3 the token is read from the query string')
     expect(w.sent.at(-1)).toContain('Minor, fix when cheap:\n- F1 security src/limit.ts:4 a name could be clearer')
+    // The message waits for the turn to end: a session woken by the skeptic's report may handle the review from its
+    // record first, and this arrives after as a copy (#281, 2026-12-12). It says how to tell, and so does the outcome.
+    expect(w.sent.at(-1)).toMatch(/If you already reported outcomes for this review, this message is a copy[^\n]*change nothing/)
     const status = String((await $.tool.call({ tool: 'mcp__factory__status' } as never)).result)
     expect(status).toMatch(/Phase: done[^\n]*reviewed: 1 finding to fix, sent to Claude/)
     expect(status).toMatch(/A review of the checkout \/repo against origin\/HEAD \(def999\): reviewers only/)
@@ -3031,7 +3034,7 @@ describe("what became of each review finding: reported, kept, and added up over 
     expect(String((await $.tool.call({ tool: 'mcp__factory__status' } as never)).result)).toMatch(/- findings \(you\): mcp__factory__control action "findings"/)
     expect(await control($, { action: 'findings', outcomes: [{ id: 'F9', outcome: 'fixed' }] })).toMatch(/^No outcome read/)
     const said = await control($, { action: 'findings', outcomes: [{ id: 'F1', outcome: 'not-a-bug', why: 'a test shows the code reads the header' }, { id: 'F2', outcome: 'fixed' }] })
-    expect(said).toBe("Recorded 2 outcomes. 3 findings: 1 fixed, 1 not a bug, 1 refuted by the skeptic. False positives among those judged: 50% (1 of 2).")
+    expect(said).toBe("Recorded 2 outcomes. 3 findings: 1 fixed, 1 not a bug, 1 refuted by the skeptic. False positives among those judged: 50% (1 of 2). If the factory's message with these findings arrives after this, it is a copy: say so in one line.")
     const jsonl = w.written['/repo/.factory/findings.jsonl']!.trim().split('\n').map(l => JSON.parse(l))
     expect(jsonl.map(x => [x.role, x.severity, x.outcome])).toEqual([['security', 'minor', 'not-a-bug'], ['code', 'major', 'fixed']])
     expect(jsonl[0].why).toBe('a test shows the code reads the header')

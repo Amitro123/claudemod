@@ -1467,7 +1467,7 @@ async function reportOutcomes($: EngineInterface, rid: string, raw: unknown): Pr
   await $.fs.write(file, `${before}${before && !before.endsWith('\n') ? '\n' : ''}${lines.join('\n')}\n`).catch(() => {})
   await recordStats($, rid)
   const open = after.ledger.filter(x => !x.outcome).map(x => x.id)
-  return `Recorded ${by.size} outcome${by.size === 1 ? '' : 's'}. ${outcomesLine(after.ledger)}${open.length ? ` Still to report: ${open.join(', ')}.` : ''}`
+  return `Recorded ${by.size} outcome${by.size === 1 ? '' : 's'}. ${outcomesLine(after.ledger)}${open.length ? ` Still to report: ${open.join(', ')}.` : ' If the factory\'s message with these findings arrives after this, it is a copy: say so in one line.'}`
 }
 
 // The file of findings earlier runs left open, as the run's base has it.
