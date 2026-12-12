@@ -978,7 +978,8 @@ export function reviewDonePrompt(run: Run): string {
       : ['No blocker or major finding.']),
     ...(minor.length ? ['Minor, fix when cheap:', ...minor.map(x => `- ${x.id} ${x.role} ${x.where} ${x.text}`)] : []),
     ...(standing.length
-      ? [`Check each against the code before you act on it. Then report what became of every one, ${standing.map(x => x.id).join(', ')}, with ${CONTROL_TOOL_NAME} action "findings": outcomes [{ id, outcome: fixed | not-a-bug | wont-fix, why }]. not-a-bug is a finding that is wrong (say why: the code, a test, a design choice it missed); that is how the person learns how far the reviewers can be trusted.`]
+      ? [`If you already reported an outcome for every one of ${standing.map(x => x.id).join(', ')} of the review recorded in ${run.record ?? 'this run'}, this message is a copy (it waits for the turn that handled the review to end): say so in one line and change nothing. If any of them is still open, it is not a copy: handle the rest.`,
+         `Check each against the code before you act on it. Then report what became of every one, ${standing.map(x => x.id).join(', ')}, with ${CONTROL_TOOL_NAME} action "findings": outcomes [{ id, outcome: fixed | not-a-bug | wont-fix, why }]. not-a-bug is a finding that is wrong (say why: the code, a test, a design choice it missed); that is how the person learns how far the reviewers can be trusted.`]
       : []),
     ...setAside(run, 'refuted', 'The skeptic refuted these with evidence (leave them):'),
     ...setAside(run, 'fixed', 'Already fixed in the checkout since the reviewers read it (the skeptic checked the code now):'),

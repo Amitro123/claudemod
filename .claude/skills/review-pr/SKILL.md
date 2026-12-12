@@ -23,7 +23,9 @@ when_to_use: "The user asks for a review of a PR before it merges: 'תבדוק �
 2. **Wait by ending the turn.** The factory sends its findings as a message, and that message starts the next turn;
    a plugin's message waits for the turn to end, so polling the record in the same turn handles the findings first
    and the message then arrives as a late copy (every review of 2026-12-11 and 2026-12-12). Reviewer and skeptic
-   reports arrive before it; read them, change nothing yet. When no message came (the session restarted, as on #273
+   reports arrive before it, each as a turn of its own: say one line and end that turn too. Don't read the record,
+   fix or report in it: the findings file is already written when the skeptic's report comes, and handling it there
+   makes the message a late copy again (#281). Fixing waits for the message's turn. When no message came (the session restarted, as on #273
    and #265), `mcp__factory__status` says whether the review still runs; a review that died with the session left a
    record with only `run.json` and never finishes: say so and start it again on the person's yes.
 3. **Take the findings from the record**, `R=$(ls -d .factory/review-pr-<n>-*.record | tail -1)` (the folder the
