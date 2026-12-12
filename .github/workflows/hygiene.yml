@@ -2,10 +2,10 @@ name: pull request hygiene
 
 # CLAUDE.md "No session links" and "A file per PR", held by CI: no commit of the PR and not its description carries a
 # link to a Claude session, and the PR appends no line to a file every PR shares. `edited` too, so a description or
-# title changed after the PR opened is checked again.
+# title changed after the PR opened is checked again; `ready_for_review` for the review record (below).
 on:
   pull_request:
-    types: [opened, edited, synchronize, reopened]
+    types: [opened, edited, synchronize, reopened, ready_for_review]
 
 jobs:
   session-links:
@@ -32,4 +32,27 @@ jobs:
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+
+  # CLAUDE.md "Merge only after the review": a PR marked ready carries a review record naming its head (review-pr
+  # step 7), and nothing but merges of main or fragments came after it. A draft passes and runs again when marked
+  # ready. It blocks a merge only once this check is a required status check (Settings, Branches).
+  review-record:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - run: python3 tools/review_record.py --base "$BASE_SHA" --head "$HEAD_SHA" --pr "$PR" --gh-repo "$GH_REPO"
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR: ${{ github.event.pull_request.number }}
+          GH_REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+          PR_DRAFT: ${{ github.event.pull_request.draft }}
           PR_TITLE: ${{ github.event.pull_request.title }}
