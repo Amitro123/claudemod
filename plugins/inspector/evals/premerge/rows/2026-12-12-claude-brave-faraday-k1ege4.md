@@ -1,0 +1,1 @@
+| 2026-12-12 | factory: a findings heading with no colon starts a section; a later finding on another line is kept | 0 yes (4 of 4 answered; typesafe/jev-1.13, $0.0002; run on 262e2b8) | — (nothing flagged; a parser regex and a line-overlap rule, table rows) |
