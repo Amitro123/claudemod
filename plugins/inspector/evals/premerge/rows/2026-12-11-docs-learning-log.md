@@ -1,1 +1,1 @@
-| 2026-12-11 | docs: a learning log per retro, with the loop and the learning curve | none (4 of 4 answered; typesafe/jev-1.13, $0.0002; run on ddd0d5d) | — |
+| 2026-12-11 | docs: a learning log per retro, with the loop and the learning curve | 0 yes (4 of 4 answered; typesafe/jev-1.13, $0.0015; run on 753b7ca, read in 4 parts; first run on ddd0d5d also none) | — (nothing flagged; docs and two skill lines) |
