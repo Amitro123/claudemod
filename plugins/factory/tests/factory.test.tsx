@@ -2930,7 +2930,9 @@ describe('/factory review: the reviewers alone, on the change in your checkout',
     expect(w.sent.at(-1)).toContain('Minor, fix when cheap:\n- F1 security src/limit.ts:4 a name could be clearer')
     // The message waits for the turn to end: a session woken by the skeptic's report may handle the review from its
     // record first, and this arrives after as a copy (#281, 2026-12-12). It says how to tell, and so does the outcome.
-    expect(w.sent.at(-1)).toMatch(/If you already reported outcomes for this review, this message is a copy[^\n]*change nothing/)
+    // Only a report of every id of this run counts: a partial report, or an earlier round's (ids restart at F1), is no
+    // copy (review of #282, F1).
+    expect(w.sent.at(-1)).toMatch(/If you already reported an outcome for every one of F1, F2 of the review recorded in \S+, this message is a copy[^\n]*change nothing[^\n]*If any of them is still open, it is not a copy/)
     const status = String((await $.tool.call({ tool: 'mcp__factory__status' } as never)).result)
     expect(status).toMatch(/Phase: done[^\n]*reviewed: 1 finding to fix, sent to Claude/)
     expect(status).toMatch(/A review of the checkout \/repo against origin\/HEAD \(def999\): reviewers only/)
