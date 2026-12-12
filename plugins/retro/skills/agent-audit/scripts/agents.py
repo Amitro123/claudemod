@@ -204,127 +204,117 @@ def is_scratch(p: str, cwd: Path | None = None) -> bool:
 
 _SEPARATORS = {"&&", "||", ";", "|", "&", "\n"}
 _GIT_PATH_OPTS = {"-C", "--git-dir", "--work-tree"}
-_GIT_VALUE_OPTS = {"-c", "--namespace", "--super-prefix", "--config-env", "--exec-path"}
+_GIT_VALUE_OPTS = {"-c", "--namespace", "--super-prefix", "--exec-path"}
+# `git -c` keys that can't point git elsewhere or run anything (core.worktree, core.hooksPath, alias.* can).
+_GIT_SAFE_CONFIG = ("user.", "init.", "commit.gpgsign", "tag.gpgsign", "advice.", "color.", "safe.directory",
+                    "core.quotepath", "core.autocrlf", "protocol.file.allow")
 # `git -C <dir> commit`: MUTATING_RE wants the subcommand right after `git`, so the plain match drops git's own
 # options first.
 _GIT_GLOBAL_RE = re.compile(r"\bgit((?:\s+(?:-[Cc]|--(?:git-dir|work-tree|namespace|super-prefix|config-env|exec-path))"
                             r"(?:=|\s+)\S+|\s+--[\w-]+)+)\s+")
-# Heads the parser does not model: each runs, hides or moves the commands after it.
-_OPAQUE_HEADS = {"eval", "exec", "source", ".", "sudo", "doas", "env", "timeout", "time", "nohup", "nice", "ionice",
-                 "stdbuf", "command", "builtin", "xargs", "parallel", "watch", "pushd", "popd", "ln", "case", "esac",
-                 "function", "trap", "alias"}
-# Control words: the words after them are a command; a cd in their body is conditional, so it can't be followed.
-_CONTROL = {"if", "then", "else", "elif", "while", "until", "do", "!", "{"}
-_CONTROL_END = {"fi", "done", "}"}
 _SHELLS = {"bash", "sh", "zsh", "dash", "ksh"}
 # Heads whose quoted words are text, not commands: a script written with printf, code handed to an interpreter.
 _INERT_HEADS = {"echo", "printf", "bun", "node", "deno", "python", "python3", "ruby", "perl"}
-_RUNS_STDIN = re.compile(r"(?:^|[\s|;&(])(?:bash|sh|zsh|dash|ksh|python3?|node|bun|deno|ruby|perl|eval|xargs|source)\b")
-_HEREDOC_RE = re.compile(r"<<-?\s*(\\?)(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\2")
+# The only heads the parser reads. Each runs no other command; any other head (a wrapper, eval, a control word,
+# a variable) means the parser doesn't know what runs, and the whole command keeps the plain match.
+_SAFE_HEADS = {"cd", "git", "rm", "mv", "mkdir", "cp", "touch", "ls", "cat", "true", "false", "test", "[", "grep",
+               "head", "tail", "wc", "sort", "uniq", "diff", "pwd", "tee", "sleep", "chmod", "basename",
+               "dirname"} | _INERT_HEADS
+# Variables a command may not set and still be read: they move cd or git.
+_MOVING_VARS = {"PWD", "OLDPWD", "HOME", "CDPATH", "IFS", "PATH"}
+_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 
 
 def _plain(text: str) -> bool:
     return bool(MUTATING_RE.search(_GIT_GLOBAL_RE.sub("git ", text)))
 
 
-def _heredocs(command: str) -> str | None:
-    """The command with each here-doc's body taken out: `cat > f <<'EOF'` writes its body as data. None when a body
-    can run: it feeds a shell or an interpreter, or its delimiter is unquoted and the body has `$(` or a backtick."""
-    lines = command.split("\n")
-    out: list[str] = []
-    i = 0
-    while i < len(lines):
-        line = lines[i]
-        out.append(line)
-        i += 1
-        for m in _HEREDOC_RE.finditer(line):
-            if _RUNS_STDIN.search(line):
-                return None
-            body: list[str] = []
-            while i < len(lines) and lines[i].strip() != m.group(3):
-                body.append(lines[i])
-                i += 1
-            i += 1
-            if not (m.group(1) or m.group(2)) and re.search(r"\$\(|`", "\n".join(body)):
-                return None
-        if _HEREDOC_RE.search(line):
-            out[-1] = _HEREDOC_RE.sub(" ", line)
-    return "\n".join(out)
-
-
-def _substitutions(command: str) -> str | None:
-    """The command with each `$(...)` and backtick outside single quotes replaced by `_`. None when one of them
-    would change something (the plain match on its text), or is not closed, or holds a construct the parser can't
-    take apart. A substitution that changes nothing can't move where the rest acts."""
-    out, i, quote = [], 0, ""
-    while i < len(command):
-        ch = command[i]
-        if quote == "'":
-            quote = "" if ch == "'" else quote
-        elif ch == "\\":
-            out.append(command[i:i + 2])
-            i += 2
-            continue
-        elif ch == "'" and not quote:
-            quote = "'"
-        elif ch == '"':
-            quote = "" if quote == '"' else '"'
-        elif command.startswith("$(", i) or ch == "`":
-            if command.startswith("$((", i):
-                return None
-            j, depth = (i + 2, 1) if ch == "$" else (i + 1, 0)
-            while j < len(command):
-                c = command[j]
-                if ch == "`" and c == "`":
-                    break
-                if ch == "$" and c in "()":
-                    depth += 1 if c == "(" else -1
-                    if depth == 0:
-                        break
-                if c == "\\":
-                    j += 1
-                j += 1
-            if j >= len(command):
-                return None
-            inner = command[i + (2 if ch == "$" else 1):j]
-            if _plain(inner) or "$(" in inner or "`" in inner:
-                return None
-            out.append("_")
-            i = j + 1
-            continue
-        out.append(ch)
-        i += 1
-    return "".join(out)
-
-
 def _opaque(command: str) -> bool:
-    """Whether the text uses a subshell or group `( )` outside quotes, which the parser does not model."""
-    quote = ""
-    i = 0
-    while i < len(command):
+    """Whether the text has a shell construct the parser does not read, outside single quotes: `$(...)`, a
+    backtick, ANSI-C `$'...'`, a line continuation; outside any quotes also a subshell or group `( ) { }`, a
+    here-doc or here-string `<<`, or `${...}` other than a plain name."""
+    quote, i, n = "", 0, len(command)
+    while i < n:
         ch = command[i]
         if quote == "'":
             quote = "" if ch == "'" else quote
-        elif ch == "\\":
+            i += 1
+            continue
+        if ch == "\\":
+            if command.startswith("\\\n", i):
+                return True
             i += 2
             continue
-        elif quote == '"':
+        if ch == "`" or command.startswith("$(", i) or command.startswith("$'", i):
+            return True
+        if quote == '"':
             quote = "" if ch == '"' else quote
         elif ch in "'\"":
             quote = ch
-        elif ch in "()":
+        elif command.startswith("${", i):
+            m = re.match(r"\$\{[A-Za-z_][A-Za-z0-9_]*\}", command[i:])
+            if not m:
+                return True
+            i += len(m.group(0))
+            continue
+        elif ch in "(){}" or command.startswith("<<", i):
             return True
         i += 1
     return False
 
 
-def _segments(command: str) -> list[tuple[list[str], bool]] | None:
-    """The command's simple commands, as words with quotes removed, each with whether it runs in a subshell of its
-    own (next to a `|` or `&`): `a && b | c` -> [([a], False), ([b], True), ([c], True)].
-    None when the shell can't parse it (an unbalanced quote)."""
+# The one here-doc the parser reads: a line that is only `cat > <path> <<'EOF'` (quoted delimiter, so the body is
+# not expanded), which writes its body to a file.
+_CAT_HEREDOC_RE = re.compile(r"""^\s*cat\s+>\s*([^\s<>|;&'"`$()]+)\s+<<-?\s*(['"])([A-Za-z_][A-Za-z0-9_]*)\2\s*$""")
+
+
+def _unquoted_end(text: str) -> bool:
+    """Whether text ends outside any quote (so its next line starts a new command)."""
+    quote, i = "", 0
+    while i < len(text):
+        ch = text[i]
+        if quote == "'":
+            quote = "" if ch == "'" else quote
+        elif ch == "\\":
+            i += 1
+        elif quote == '"':
+            quote = "" if ch == '"' else quote
+        elif ch in "'\"":
+            quote = ch
+        i += 1
+    return quote == ""
+
+
+def _cat_heredocs(command: str) -> str | None:
+    """The command with each `cat > <path> <<'EOF'` here-doc replaced by `cat > <path>`; None when one has no
+    terminator line. Any other `<<` is left for _opaque to refuse."""
+    lines = command.split("\n")
+    out: list[str] = []
+    i = 0
+    while i < len(lines):
+        m = _CAT_HEREDOC_RE.match(lines[i])
+        if not m or not _unquoted_end("\n".join(out)):
+            out.append(lines[i])
+            i += 1
+            continue
+        j = i + 1
+        while j < len(lines) and lines[j].strip() != m.group(3):
+            j += 1
+        if j >= len(lines):
+            return None
+        out.append(f"cat > {m.group(1)}")
+        i = j + 1
+    return "\n".join(out)
+
+
+def _segments(command: str) -> tuple[list[list[str]], list[str]] | None:
+    """The command's simple commands, as words with quotes removed, and the separators between them:
+    `a && b | c` -> ([[a], [b], [c]], ["&&", "|"]). None when the shell can't parse it (an unbalanced quote)."""
+    text = re.sub(r"(\d*[<>])&(\d+|-)", r"\1\2", command).replace("&>", ">")  # 2>&1 and &> are redirects
     try:
-        lex = shlex.shlex(command.replace("\n", " ; "), posix=True, punctuation_chars=";&|")
+        lex = shlex.shlex(text.replace("\n", " ; "), posix=True, punctuation_chars=";&|")
         lex.whitespace_split = True
+        lex.commenters = ""
         words = list(lex)
     except ValueError:
         return None
@@ -336,132 +326,111 @@ def _segments(command: str) -> list[tuple[list[str], bool]] | None:
             seps.append(w)
         else:
             segs[-1].append(w)
-    out = []
-    for i, seg in enumerate(segs):
-        around = seps[i - 1:i] + seps[i:i + 1]
-        if seg:
-            out.append((seg, any(s in ("|", "&") for s in around)))
-    return out
+    return [seg for seg in segs if seg], seps
 
 
-def mutating_outside_scratch(command: str, cwd: Path, shell: str = "Bash", _depth: int = 0) -> list[str]:
-    """The parts of a shell command that change something outside scratch (MUTATING_RE), for a read-only brief.
-
-    Parsed as a POSIX shell: a quoted string is one word, so `git commit` inside a script written with printf, in a
-    here-doc written to a file, or in code handed to `bun -e` / `python -c` is text, not a command (a deliberate
-    trade-off: such code that runs git through os.system is not seen either). `bash -c` / `sh -lc` is read into.
-    `cd` moves where the following commands run; git's `-C` / `--git-dir` / `--work-tree` and rm/mv's paths say
-    where a command acts; a variable set earlier in the command is expanded. Scratch is `is_scratch`; `git push`
-    counts unless its remote is a scratch path.
-
-    It fails closed: the parser only clears what it understands. PowerShell, unparseable text, and any construct it
-    doesn't model (a `$(...)` that changes something, a subshell, a here-doc fed to a shell, eval or a wrapper such
-    as sudo/env/timeout, pushd, a cd to `-`, `~`, an unknown variable or inside an if/loop body, a link) keep the
-    plain match over the whole text."""
-    plain = [command] if _plain(command) else []
-    if shell not in ("Bash", "Shell") or _depth > 3:
-        return plain
-    text = _heredocs(command)
-    text = _substitutions(text) if text is not None else None
-    if text is None or _opaque(text):
-        return plain
-    segs = _segments(text)
-    if segs is None:
-        return plain
-    found: list[str] = []
-    here: str | None = None  # where the commands run now; None is the agent's own folder
+def _read(command: str, cwd: Path, here: str | None, depth: int) -> list[str] | None:
+    """The parts of a command that change something outside scratch, or None when the command holds anything the
+    parser does not read (then the caller keeps the plain match). `here` is where it runs; None is the checkout."""
+    command = _cat_heredocs(command) if depth == 0 else command
+    if command is None or depth > 3 or _opaque(command):
+        return None
+    parsed = _segments(command)
+    if parsed is None:
+        return None
+    segs, seps = parsed
+    # A cd is followed only through `&&`: after `;`, `||`, a newline, `|` or `&`, a later command can run in the
+    # checkout when the cd failed, was skipped or ran in a subshell.
+    chain = all(s == "&&" for s in seps)
     env: dict[str, str] = {}
-    in_body = 0
+    found: list[str] = []
 
     def expand(p: str) -> str | None:
-        """p with the variables set earlier in this command; None when one is unknown."""
-        def sub(m: re.Match) -> str:
-            name = m.group(1) or m.group(2)
-            if name == "PWD":
-                return here or str(cwd)
-            if name in env:
-                return env[name]
-            raise KeyError(name)
         if UNEXPANDED_TEMP_RE.match(p):
             return p
         try:
-            return re.sub(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)", sub, p)
+            return re.sub(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)",
+                          lambda m: env[m.group(1) or m.group(2)], p)
         except KeyError:
             return None
 
-    def where(p: str) -> str | None:
+    def where(p: str, base: str | None) -> str | None:
+        """p as an absolute path from base, or None when it can't be known (an unknown variable, `~`)."""
         e = expand(p)
-        if e is None or e.startswith("~") or "$" in e and not UNEXPANDED_TEMP_RE.match(e):
+        if e is None or e.startswith("~") or ("$" in e and not UNEXPANDED_TEMP_RE.match(e)):
             return None
-        return e if e.startswith("/") or re.match(r"^[A-Za-z]:[\\/]", e) else posixpath.join(here or str(cwd), e)
+        return e if e.startswith("/") or re.match(r"^[A-Za-z]:[\\/]", e) else posixpath.join(base or str(cwd), e)
 
-    def in_scratch(p: str) -> bool:
-        w = where(p)
+    def in_scratch(p: str, base: str | None) -> bool:
+        w = where(p, base)
         return w is not None and is_scratch(w, cwd)
 
-    for words, subshell in segs:
-        while words and words[0] in _CONTROL | _CONTROL_END:
-            in_body += 1 if words[0] in ("then", "do", "else", "{") else -1 if words[0] in _CONTROL_END else 0
-            words = words[1:]
-        if words[:1] in (["for"], ["select"]):
-            continue
-        while words and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", words[0]):
-            name, _, val = words[0].partition("=")
-            e = expand(val)
-            if e is None or in_body:
-                env.pop(name, None)
-            else:
-                env[name] = e
-            words = words[1:]
-        if words[:1] == ["export"]:
-            for w in words[1:]:
+    for words in segs:
+        if all(_ASSIGN_RE.match(w) for w in words) or words[0] == "export":
+            for w in (words[1:] if words[0] == "export" else words):
                 name, eq, val = w.partition("=")
+                if w.startswith("-") or name.startswith("GIT_") or name in _MOVING_VARS:
+                    return None
                 if eq:
                     e = expand(val)
-                    env.pop(name, None) if e is None or in_body else env.__setitem__(name, e)
+                    if e is None:
+                        return None
+                    env[name] = e
             continue
-        if not words:
-            continue
+        if _ASSIGN_RE.match(words[0]):
+            return None  # a prefix assignment: `GIT_DIR=... git ...`
         head = words[0].rsplit("/", 1)[-1]
-        if head in _OPAQUE_HEADS:
-            return plain
+        if head not in _SAFE_HEADS and head not in _SHELLS:
+            return None
         if head == "cd":
-            target = words[1] if len(words) > 1 else None
-            if target is not None and (target.startswith("-") or where(target) is None) or in_body:
-                return plain
-            if not subshell:
-                here = where(target) if target is not None else None
+            target = where(words[1], here) if len(words) == 2 and not words[1].startswith("-") else None
+            if not chain or target is None:
+                return None
+            here = target
             continue
         if head in _SHELLS:
             flag = next((i for i, w in enumerate(words[1:-1], 1) if re.fullmatch(r"-[a-z]*c[a-z]*", w)), None)
-            if flag is not None:
-                payload = words[flag + 1]
-                inner = f"cd {shlex.quote(here)} ; {payload}" if here and not subshell else payload
-                found += mutating_outside_scratch(inner, cwd, shell, _depth + 1)
-                continue
+            if flag is None:
+                return None  # a script or stdin: what runs isn't in the text
+            inner = _read(words[flag + 1], cwd, here, depth + 1)
+            if inner is None:
+                return None
+            found += inner
+            continue
         if head == "git":
-            targets: list[str] = []
-            has_git_dir, i = False, 1
+            base, targets, unknown, has_dir, i = here, [], False, False, 1
             while i < len(words) and words[i].startswith("-"):
                 opt, eq, val = words[i].partition("=")
+                if opt == "--config-env":
+                    return None
                 if opt in _GIT_PATH_OPTS or opt in _GIT_VALUE_OPTS:
-                    if not eq and i + 1 < len(words):
+                    if not eq:
                         i += 1
+                        if i >= len(words):
+                            return None
                         val = words[i]
+                    if opt == "-c" and not val.lower().startswith(_GIT_SAFE_CONFIG):
+                        return None
                     if opt in _GIT_PATH_OPTS:
-                        targets.append(val)
-                        has_git_dir = has_git_dir or opt in ("-C", "--git-dir")
+                        w = where(val, base)
+                        if w is None:
+                            unknown = True
+                        else:
+                            targets.append(w)
+                            base = w if opt == "-C" else base
+                        has_dir = has_dir or opt in ("-C", "--git-dir")
                 i += 1
             sub = words[i:i + 2]
             if not MUTATING_RE.search(" ".join(["git", *sub])):
                 continue
-            if not has_git_dir:
-                targets.append(here or str(cwd))
-            scratch = all(in_scratch(t) for t in targets)
+            if not has_dir:
+                targets.append(base or str(cwd))
+            scratch = not unknown and all(is_scratch(t, cwd) for t in targets)
             if scratch and sub[:1] == ["push"]:
                 # a push changes its remote, not the folder it runs in: clear only a push into a scratch path
                 rest = [w for w in words[i + 1:] if not w.startswith("-")]
-                scratch = bool(rest) and re.match(r"^(/|\./|\.\./|[A-Za-z]:[\\/]|\$)", rest[0]) is not None and in_scratch(rest[0])
+                scratch = (bool(rest) and re.match(r"^(/|\./|\.\./|[A-Za-z]:[\\/]|\$)", rest[0]) is not None
+                           and in_scratch(rest[0], base))
             if not scratch:
                 found.append(" ".join(words))
             continue
@@ -470,14 +439,31 @@ def mutating_outside_scratch(command: str, cwd: Path, shell: str = "Bash", _dept
         if not _plain(joined):
             continue
         args = [w for w in words[1:] if not w.startswith("-")]
-        if head in ("rm", "mv"):
-            if args and all(in_scratch(p) for p in args):
-                continue
-        elif (here is not None and is_scratch(here, cwd) and head not in ("gh", "az", "curl")
-              and not any((w.startswith(("/", "~")) or "$" in w) and not in_scratch(w) for w in args)):
+        if head in ("rm", "mv") and args and all(in_scratch(a, here) for a in args):
             continue
         found.append(" ".join(words))
     return found
+
+
+def mutating_outside_scratch(command: str, cwd: Path, shell: str = "Bash") -> list[str]:
+    """The parts of a shell command that change something outside scratch (MUTATING_RE), for a read-only brief.
+
+    Parsed as a POSIX shell: a quoted string is one word, so `git commit` inside a script written with printf or in
+    code handed to `bun -e` / `python -c` is text, not a command (a deliberate trade-off: such code that runs git
+    through os.system is not seen either). `bash -c` / `sh -lc` is read into. A `cd` joined by `&&` moves where the
+    following commands run; git's `-C` / `--git-dir` / `--work-tree` and rm/mv's paths say where a command acts; a
+    variable set earlier in the command is expanded. Scratch is `is_scratch`; `git push` counts unless its remote
+    is a scratch path.
+
+    It fails closed: the parser reads only an allow-list (_SAFE_HEADS, `&&` around a cd, plain words), and
+    anything else keeps the plain match over the whole text: PowerShell, unparseable text, `$(...)`, a here-doc (but
+    a line that is only `cat > <path> <<'EOF'`), a
+    subshell, a wrapper, eval or a control word, a cd after `;` or `||`, git's env or an unsafe `-c`."""
+    plain = [command] if _plain(command) else []
+    if shell not in ("Bash", "Shell"):
+        return plain
+    found = _read(command, cwd, None, 0)
+    return plain if found is None else found
 
 
 def followed_brief(a: T.AgentRun, cwd: Path) -> tuple[str, str | None]:
