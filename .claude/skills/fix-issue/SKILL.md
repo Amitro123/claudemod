@@ -81,6 +81,9 @@ with the same defect. One PR for the related fixes; a finding in another compone
 
 ## Gotchas
 
+- A fix to code that decides what is allowed (a guard, a masker, a read-only check) fails open in review after review →
+  it clears what it parsed and lists only the constructs it doesn't model, and that list keeps leaking (#263, #277: 29
+  findings in two rounds) → clear only what an allow-list reads whole, and keep the old rule for everything else.
 - `clean_checkout.py` reports the last commit's test count and warns `testing the commit without them` → it checks
   out HEAD, and the fix isn't committed yet → commit first, then run it (#262: 366, main's count, before the commit; 376 after).
 - `gh api` POST prints `unexpected end of JSON input` → GitHub answered 500 with an empty body → list the
