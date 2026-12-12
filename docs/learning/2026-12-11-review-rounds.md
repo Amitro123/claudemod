@@ -48,7 +48,7 @@ The lower bars are the checks; the higher bars are the end of the review (review
 | Lesson (retro id) | Destination | Before | After | PR |
 |---|---|---|---|---|
 | The same 1589 inspector tests ran twice in every check round | test | Detection kept a folder's pytest beside its top folder's | Dropped only when the ancestor's run provably collects the same tests (no config of its own or between, nothing narrowing, every folder scanned); anything unsure stays. A root pytest whose config narrows what it collects no longer drops anything either, which was already wrong on `main`. | #262 |
-| R1: the agent audit blamed reviewers for allowed scratch work | test | 3 of 3 "broke read-only" tags in this session were false; `git -C <checkout> commit` was missed | #263 parsed the command as a shell and cleared what acted in scratch, but it also cleared what it didn't model (30 of 33 real mutations, found by a review after the merge). #277 reads only an allow-list and keeps the plain match for anything else. On this transcript #263's 3 false tags became 0, and #277 brings back 6 (scratch scripts with loops or `$(...)`): the price of never tagging less than the plain match. | #263, #277 |
+| R1: the agent audit blamed reviewers for allowed scratch work | test | 3 of 3 "broke read-only" tags in this session were false; `git -C <checkout> commit` was missed | #263 parsed the command as a shell and cleared what acted in scratch, but it also cleared what it didn't model (30 of the 33 trigger commands the reviewers built, found by a review after the merge). #277 reads only an allow-list and keeps the plain match for anything else. On this transcript #263's 3 false tags became 0, and #277 brings back 6 (scratch scripts with loops or `$(...)`): the price of never tagging less than the plain match. | #263, #277 |
 | R2: three PRs numbered open items on their own branches | check | Items 22/23/24 picked per branch; GitHub conflicts and number collisions | New items are fragments (`docs/open-items.d/`), numbered at the release; CI refuses a new item in the file itself | #264 |
 | R3: a test helper glued its extra lines onto the verdict | test | A test in #260 passed for another reason than its own | The helper ends extra lines with a newline; a row checks the verdict parses | #265 |
 | R4: `clean_checkout.py` run before the commit | guidance | `main`'s count read as a pass (366, then 376) | A fix-issue gotcha: commit first | #266 |
@@ -84,7 +84,7 @@ These are the points of the learning curve (README): the next retro adds its row
 - Agent audit: false "read-only" tags (expected 0 after #263).
 - Shared-file conflicts after a merge (expected 0 in `docs/open-items.md` after #264).
 
-## The second day (2026-12-12): why the PR count grew
+## The second session (2026-12-11 evening to 2026-12-12): why the PR count grew
 
 The plan was to close the open PRs. Instead each fix opened the next one: #271 → the inspector → #272 → #274 →
 #275, and #273 → #276. The causes, and what was changed:

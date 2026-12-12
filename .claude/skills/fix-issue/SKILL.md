@@ -59,13 +59,13 @@ with the same defect. One PR for the related fixes; a finding in another compone
    changing?, `run on <sha>`; not in the table itself), commit, step 6's clean-checkout run,
    push. A diff over 40k is read in parts of whole files (`read in N parts`), with no splitting by hand. It still
    prints `the diff was cut at 40k characters` when one file alone is over 40k: the PR says which file was cut, and
-   that file gets its own review.
+   that file gets its own review. Before that commit, what the run leaves open (a sibling the sweep found and didn't
+   fix, a NOT CHECKED that touches the change, a flag that showed a real problem) goes to
+   `docs/open-items.d/<branch>.md`: the PR text is not a record (review-pr's step 5, "Nothing noted is lost";
+   inspector run of 2026-12-12, L5).
 10. **PR, as a draft** (`gh api repos/<owner>/<name>/pulls -F draft=true …`) with the sections of
     `references/pr-body.md`, then the pre-merge output as a comment, unchanged. GitHub refuses to merge a draft, so a
     review's fixes can't be left behind by an early merge (#203). Done: the PR link and the comment link.
-    What the run leaves open (a sibling the sweep found and didn't fix, a NOT CHECKED that touches the change, a
-    flag that showed a real problem) goes to `docs/open-items.d/<branch>.md` in this PR: the PR text is not a record
-    (review-pr's step 5, "Nothing noted is lost"; inspector run of 2026-12-12, L5).
 
 11. **Ready** once the review is done and its fixes are pushed: `gh pr ready <n>`, or in a Claude Code cloud session
     `gh api -X POST repos/<owner>/<name>/pulls/<n>/ccr/ready_for_review`. Then say it's ready to merge.

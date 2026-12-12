@@ -22,10 +22,12 @@ when_to_use: "The user asks for a review of a PR before it merges: 'תבדוק �
    own terms (the invariant, the boundary cases). The person approves the checks; say so and wait.
 2. **Wait by ending the turn.** The factory sends its findings as a message, and that message starts the next turn;
    a plugin's message waits for the turn to end, so polling the record in the same turn handles the findings first
-   and the message then arrives as a late copy (#263-#277, every review of 2026-12-11). Reviewer and skeptic reports
-   arrive before it; read them, change nothing yet. Only when no message came (the session restarted, as on #273):
-   read the record, `R=$(ls -d .factory/review-pr-<n>-*.record | tail -1)`, once `ls $R | grep review-findings` shows it.
-3. **Take the findings from the record**, `$R/NN-review-findings.md` (the highest number): its `F1`, `F2` … are the
+   and the message then arrives as a late copy (every review of 2026-12-11 and 2026-12-12). Reviewer and skeptic
+   reports arrive before it; read them, change nothing yet. When no message came (the session restarted, as on #273
+   and #265), `mcp__factory__status` says whether the review still runs; a review that died with the session left a
+   record with only `run.json` and never finishes: say so and start it again on the person's yes.
+3. **Take the findings from the record**, `R=$(ls -d .factory/review-pr-<n>-*.record | tail -1)` (the folder the
+   message's last line names), `$R/NN-review-findings.md` (the highest number): its `F1`, `F2` … are the
    ids the factory records outcomes under. The skeptic numbers its own list differently; never report by its numbers.
 4. **Check each finding against the code** before acting: reproduce it with a probe (fake values), or show from
    the code that it doesn't hold. A finding the skeptic refuted is left, unless the code says otherwise.
