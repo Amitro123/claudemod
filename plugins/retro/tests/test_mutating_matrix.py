@@ -152,6 +152,86 @@ ROWS: list[tuple[str, bool, str]] = [
     (f"cd {SCR} && cat > f <<'EOF'\ngit push\nEOF", True, "cat after && on the same line: not the read form"),
     (f"cat > {SCR}/f <<'EOF'\ngit push origin main", True, "no terminator line"),
     (f"echo \"x\ncat > {SCR}/f <<'EOF'\ny\" && git push\nEOF", True, "the cat line inside a quoted string"),
+    # inspector run of 2026-12-12 (case-2, L1): the shell splits an unquoted $VAR on whitespace, the parser
+    # expanded it as one word; a value holding whitespace is not read, so the plain match stands
+    ('D="/tmp/a /home/user/repo/x"; rm -rf $D', True, "a spaced value: rm runs on a checkout path too"),
+    (f'D="{SCR}/a /home/user/repo"; mv $D', True, "the same with mv"),
+    (f'D="{SCR}/a /home/user/repo" && rm -rf $D', True, "a spaced value after &&"),
+    (f'D="{SCR}/a\t/home/user/repo"; rm -rf $D', True, "a tab splits like a space"),
+    (f'export D="{SCR}/a /home/user/repo"; rm -rf $D', True, "the same through export"),
+    (f'D="{SCR}/r /home/user/repo"; git -C $D commit -m x', True, "a spaced value as git -C's path"),
+    (f'D="{SCR}/a"; rm -rf $D', False, "control: a quoted value with no whitespace"),
+    (f"D={SCR}/a && rm -rf $D", False, "control: an unquoted value"),
+    (f'rm -rf "{SCR}/my dir"', False, "control: a quoted literal path with a space is one word"),
+    (f'D="{SCR}/my dir"; rm -rf "$D"', True,
+     "fail closed: a quoted use of a spaced value is tagged too (shlex drops the quotes, so it reads as unquoted)"),
+    # review of #281, F1: the outer shell expands a double-quoted bash -c payload before the inner shell runs
+    ('D=/home/user/repo/src; bash -c "D=/tmp/a; rm -rf $D"', True, "the outer $D, not the inner, reaches rm"),
+    ('bash -c "USER=/tmp/a; rm -rf $USER"', True, "an inherited variable expanded by the outer shell"),
+    (f"bash -c 'D={SCR}/a; rm -rf $D'", True,
+     "fail closed: single quotes would keep $D for the inner shell, but shlex drops which quotes they were"),
+    (f"bash -c 'rm -rf {SCR}/a'", False, "control: a payload with no $"),
+    # review of #281, F2: the shell expands an unquoted glob into other words; the pattern text is not a path. Two rounds
+    # found holes in modelling it (case, /private/tmp, .* meeting ..), so since round 3 any glob keeps the plain match
+    ("rm -rf /home/user/rep?/scratchpad/x", True, "a glob before the scratchpad marker matches the checkout"),
+    (f"rm -rf {SCR}/*/../../../../../../home/user/repo", True, "a .. after the glob"),
+    (f"rm -rf {SCR}/*.pyc", True, "fail closed: a glob inside a scratch folder is not read either (#281 round 3)"),
+    (f"rm -rf {SCR}/x.pyc", False, "control: the same path with no glob"),
+    (f"cd {SCR} && rm -rf ./*", True, "fail closed: a relative glob after a cd into scratch"),
+    # review of #281 round 2, F3: before bash 5.2 (or with globskipdots off) `.*` and `.[.]` match `..`
+    ("rm -rf /tmp/x/.*/.*/home/user/repo", True, "a .* pattern can be .."),
+    ("rm -rf /tmp/x/.[.]/.[.]/home/user/repo", True, "a .[.] pattern can be .."),
+    ("rm -rf /home/user/scratchpad/.*/repo", True, "a .* after the scratchpad marker"),
+    ("git -C /tmp/x/.*/.*/home/user/repo commit -m x", True, "the same as git -C's path"),
+    ("cd /tmp/x/.* && rm -rf ./.*/home/user/repo", True, "the same through a cd"),
+    ("D=/tmp/x/.*/.*; rm -rf $D/home/user/repo", True, "the same through a variable"),
+    (f"rm -rf {SCR}/[.]*", True, "fail closed: a bracket can stand for the leading dot"),
+    (f"rm -rf {SCR}/x/*.tmp", True, "fail closed: a * that can't match a dot name is still a glob"),
+    (f"rm -rf {SCR}/x/a.tmp", False, "control: a plain name in the same folder"),
+    # review of #281 round 3, F1/F3: zsh's glob operators (`~ # ^` with extendedglob, `<->` always) are globs too
+    ("rm -rf /home/user/repo~x/scratchpad/y", True, "zsh: `a~b` is a glob that matches the checkout"),
+    # round 3, F2: Linux compares case, so /TMP and ScratchPad are not scratch; is_scratch folds only for the checkout
+    ("rm -rf /TMP/x", True, "Linux: /TMP is not /tmp"),
+    ("rm -rf /Var/Tmp/x", True, "Linux: /Var/Tmp is not /var/tmp"),
+    ("rm -rf /x/ScratchPad/y", True, "Linux: ScratchPad is not the host's scratchpad"),
+    ("rm -rf /HOME/USER/REPO/x", True, "control: the checkout in another case still counts"),
+    # round 3, the skeptic: a redirect written with no space stays in the word and writes into the checkout
+    ("rm -rf /tmp/a>/home/user/repo/f", True, "bash: `>` truncates a file in the checkout"),
+    ("mv /tmp/a /tmp/b>/home/user/repo/f", True, "the same as mv's last word"),
+    ("rm -rf /tmp/a /tmp/b", False, "control: two plain temp paths"),
+]
+
+# review of #281, F2: a checkout under a temp root, a setup is_scratch supports (its docstring)
+TMP_CWD = Path("/tmp/repo")
+TMP_ROWS: list[tuple[str, bool, str]] = [
+    ("rm -rf /tmp/rep*", True, "the glob matches the checkout itself"),
+    ("rm -rf /tmp/*", True, "a glob over the checkout's parent"),
+    ("D=/tmp/*; rm -rf $D", True, "the glob through a variable, expanded at the use"),
+    ("rm -rf /tmp/other/*", True, "fail closed: a glob in a temp folder that does not hold the checkout"),
+    ("rm -rf /tmp/other/x", False, "control: a plain path in that folder"),
+    # review of #281 round 2, F1/F4: case-insensitive file systems (macOS, Windows); is_scratch folds case for the checkout
+    ("rm -rf /TMP/*", True, "the checkout's parent in another case"),
+    ("rm -rf /TMP/rep*", True, "the checkout's own name in another case"),
+    # review of #281 round 3, F1/F3: zsh extendedglob
+    ("rm -rf /tmp/repo~x", True, "zsh: `repo~x` matches the checkout"),
+    ("rm -rf /tmp/repo#", True, "zsh: `o#` is zero or more o"),
+    ("rm -rf /tmp/^x", True, "zsh: `^x` is every name but x"),
+]
+
+# review of #281 round 2: the checkout in other places. F1/F4: a Windows temp folder in another case; F2: macOS,
+# where /tmp is /private/tmp
+CWD_ROWS: list[tuple[str, str, bool, str]] = [
+    ("C:/Users/u/AppData/Local/Temp/repo", "rm -rf c:/users/u/appdata/local/temp/*", True, "Windows: lower case"),
+    ("C:/Users/u/AppData/Local/Temp/repo", "rm -rf C:/Users/u/AppData/Local/Temp/other/*", True,
+     "fail closed: Windows, a glob in another temp folder"),
+    ("C:/Users/u/AppData/Local/Temp/repo", "rm -rf C:/Users/u/AppData/Local/Temp/other/x", False,
+     "control: Windows, another temp folder"),
+    ("/private/tmp/repo", "rm -rf /tmp/*", True, "macOS: /tmp is the checkout's /private/tmp"),
+    ("/private/tmp/repo", "rm -rf /tmp/repo/x", True, "macOS: a path in the checkout through /tmp"),
+    ("/tmp/repo", "rm -rf /private/tmp/repo/x", True, "macOS: the other way round"),
+    ("/private/tmp/repo", "rm -rf /tmp/other/x", False, "control: macOS, another temp folder"),
+    ("/tmp/rep2", "rm -rf /tmp/rep<->", True, "zsh: the numeric range `<->` matches rep2, with no option (#281 round 3)"),
+    ("/tmp/rep2", "zsh -c 'rm -rf /tmp/rep<->'", True, "the same in a zsh -c payload"),
 ]
 
 
@@ -160,7 +240,17 @@ def test_mutating_outside_scratch(command: str, counts: bool, why: str) -> None:
     assert bool(A.mutating_outside_scratch(command, CWD)) is counts, why
 
 
+@pytest.mark.parametrize("command,counts,why", TMP_ROWS, ids=[r[2] for r in TMP_ROWS])
+def test_mutating_outside_scratch_checkout_under_tmp(command: str, counts: bool, why: str) -> None:
+    assert bool(A.mutating_outside_scratch(command, TMP_CWD)) is counts, why
+
+
 def test_powershell_keeps_the_plain_match() -> None:
     # PowerShell isn't parsed as a POSIX shell: the plain match stands, as before.
     assert A.mutating_outside_scratch("Remove-Item -Recurse x", CWD, shell="PowerShell")
     assert A.mutating_outside_scratch(f"cd {SCR}; git commit -m m", CWD, shell="PowerShell")
+
+
+@pytest.mark.parametrize("cwd,command,counts,why", CWD_ROWS, ids=[r[3] for r in CWD_ROWS])
+def test_mutating_outside_scratch_other_checkouts(cwd: str, command: str, counts: bool, why: str) -> None:
+    assert bool(A.mutating_outside_scratch(command, Path(cwd))) is counts, why
