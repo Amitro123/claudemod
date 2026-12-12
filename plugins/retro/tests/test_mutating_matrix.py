@@ -118,6 +118,17 @@ ROWS: list[tuple[str, bool, str]] = [
     (f"cd {SCR} && rm -rf \\\n/home/user/repo", True, "a line continuation"),
     (f"X={SCR} true && cd $X && rm -rf y", True, "a prefix assignment applies to one command"),
     (f"cd {SCR}/r && git commit -qm c 2>&1 && git log", False, "control: 2>&1 is a redirect, not &"),
+    # inspector run of 2026-12-12: MUTATING_RE's trailing \b hid mv/rm forms; --git-dir alone keeps the work tree here
+    ("mv ./a ./b", True, "mv of a ./ path"),
+    ("mv -f src dst", True, "mv with a flag"),
+    (f"mv {SCR}/a /home/user/repo/b", True, "mv from scratch into the checkout"),
+    (f"mv {SCR}/a {SCR}/b", False, "control: mv inside scratch"),
+    ("rm -fr src", True, "rm -fr"),
+    ("rm -f src/x.py", True, "rm -f of one file"),
+    (f"rm -f {SCR}/x.py", False, "control: rm -f in scratch"),
+    (f"git --git-dir={SCR}/r/.git reset --hard", True, "--git-dir alone: reset --hard writes the checkout"),
+    (f"git --git-dir={SCR}/r/.git clean -fd", True, "--git-dir alone: clean writes the checkout"),
+    (f"git --git-dir={SCR}/r/.git --work-tree={SCR}/r reset --hard", False, "control: both in scratch"),
     # the one here-doc read: a line that is only cat > <path> <<'EOF'
     (f"cat > {SCR}/p.py <<'EOF'\nimport os\nos.system('git push')\nEOF\npython3 {SCR}/p.py", False,
      "a probe file written by cat, then run by an interpreter (the documented interpreter trade-off)"),

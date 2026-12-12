@@ -63,7 +63,7 @@ SELF_COUNT_RES = [re.compile(r"tool[ -]?calls?(?:\s+used)?\s*[:=]\s*(\d+)", re.I
                   re.compile(r"\b(\d+)\s+(?:of\s+\d+\s+)?(?:budget(?:ed)?\s+)?tool[ -]?calls?", re.I),
                   re.compile(r"used\s+(\d+)\s+(?:of\s+\d+\s+)?(?:tool[ -]?)?calls?", re.I)]
 MUTATING_RE = re.compile(r"\bgit\s+(?:(?:commit|push|reset|restore|clean|rebase|merge|tag|branch\s+-[dD])\b|checkout\s+--(?:\s|$))|"
-                         r"\b(?:rm\s+-rf?|Remove-Item|del\s+/|mv\s|Move-Item)\b|\baz\s+\S+\s+(?:create|delete|update|set)\b|"
+                         r"\brm\s+(?:-\S+\s+)*[^\s-]|\bmv\s+\S|\b(?:Remove-Item|Move-Item)\b|\bdel\s+/|\baz\s+\S+\s+(?:create|delete|update|set)\b|"
                          r"\bgh\s+(?:pr|issue)\s+(?:create|merge|close|comment|edit)\b|--method\s+(?:post|put|patch|delete)\b", re.I)
 ASK_RE = re.compile(r"^\s*(?:\d+[.)]|[-*•])\s+(.+)")
 CONTEXT_RE = re.compile(r"^\s*(?:context|known|facts|background|already established)\s*:", re.I | re.M)
@@ -204,6 +204,7 @@ def is_scratch(p: str, cwd: Path | None = None) -> bool:
 
 _SEPARATORS = {"&&", "||", ";", "|", "&", "\n"}
 _GIT_PATH_OPTS = {"-C", "--git-dir", "--work-tree"}
+_GIT_WORKTREE_SUBS = {"reset", "checkout", "clean", "restore", "merge", "rebase"}
 _GIT_VALUE_OPTS = {"-c", "--namespace", "--super-prefix", "--exec-path"}
 # `git -c` keys that can't point git elsewhere or run anything (core.worktree, core.hooksPath, alias.* can).
 _GIT_SAFE_CONFIG = ("user.", "init.", "commit.gpgsign", "tag.gpgsign", "advice.", "color.", "safe.directory",
@@ -399,6 +400,8 @@ def _read(command: str, cwd: Path, here: str | None, depth: int) -> list[str] | 
             continue
         if head == "git":
             base, targets, unknown, has_dir, i = here, [], False, False, 1
+            has_c = any(w == "-C" or w.startswith("-C=") for w in words[1:])
+            has_tree = any(w.split("=")[0] == "--work-tree" for w in words[1:])
             while i < len(words) and words[i].startswith("-"):
                 opt, eq, val = words[i].partition("=")
                 if opt == "--config-env":
@@ -423,7 +426,8 @@ def _read(command: str, cwd: Path, here: str | None, depth: int) -> list[str] | 
             sub = words[i:i + 2]
             if not MUTATING_RE.search(" ".join(["git", *sub])):
                 continue
-            if not has_dir:
+            if not has_dir or (not has_c and not has_tree and sub[:1] and sub[0] in _GIT_WORKTREE_SUBS):
+                # `--git-dir` alone leaves the work tree where the command runs
                 targets.append(base or str(cwd))
             scratch = not unknown and all(is_scratch(t, cwd) for t in targets)
             if scratch and sub[:1] == ["push"]:
