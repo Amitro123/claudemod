@@ -221,7 +221,9 @@ export function parseVerdict(answer: string): { state: 'pass' | 'changes'; findi
     } else if (open && /^\s+\S/.test(raw) && !/^\s*[A-Z][A-Z ]+:/.test(raw)) open.text = `${open.text} ${raw.trim()}`.slice(0, 1200)
     else {
       open = null
-      if (/^[\s*_>#-]*FINDINGS\**:/i.test(raw) && findings.length) section++
+      // `FINDINGS:` with or without text, or a heading of the word alone (`## Findings`, `**Findings**`,
+      // `### Findings (summary)`): open item 27, a summary under a heading with no colon was counted twice.
+      if (/^[\s*_>#-]*FINDINGS\**(?::|\s*(?:\([^)]*\))?\s*\**\s*$)/i.test(raw) && findings.length) section++
     }
   }
   // A finding of a later section with the severity and file of one in an earlier section is that one again, said
@@ -234,6 +236,18 @@ export function parseVerdict(answer: string): { state: 'pass' | 'changes'; findi
     const y = fileOfWhere(b)
     return x === y || (!!x && !!y && (x.endsWith(`/${y}`) || y.endsWith(`/${x}`)))
   }
+  // The lines a place names (`a.ts:12`, `a.ts:12-14`), or null with none. Two places on one file are one finding
+  // only when either names no line or their lines meet: a later section's finding on another line is a new one
+  // (open item 27: it was dropped as a repeat).
+  const linesOf = (w: string): [number, number] | null => {
+    const m = /:(\d+)(?:\s*[-–]\s*(\d+))?(?::\d+)?\W*$/.exec(norm(w))
+    return m ? [Number(m[1]), Number(m[2] ?? m[1])] : null
+  }
+  const linesMeet = (a: string, b: string) => {
+    const x = linesOf(a)
+    const y = linesOf(b)
+    return !x || !y || (x[0] <= y[1] && y[0] <= x[1])
+  }
   const samePlace = (a: string, b: string) => {
     const x = norm(a)
     const y = norm(b)
@@ -241,7 +255,7 @@ export function parseVerdict(answer: string): { state: 'pass' | 'changes'; findi
   }
   const taken = new Set<Finding>()
   const drop = new Set<Finding>()
-  for (const match of [samePlace, sameFile]) {
+  for (const match of [samePlace, (a: string, b: string) => sameFile(a, b) && linesMeet(a, b)]) {
     for (const f of findings) {
       if (drop.has(f)) continue
       const k = sectionOf.get(f)!

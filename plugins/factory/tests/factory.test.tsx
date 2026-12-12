@@ -4638,6 +4638,15 @@ describe('parseVerdict: a FINDINGS section said twice counts once', () => {
     ['a relative path in the detail, an absolute one in the summary', two(['- [major] src/a.ts:10 long'], ['- [major] /w/tree/src/a.ts:10 short']), 1],
     ['a Windows path in both', two(['- [major] C:\\w\\src\\a.ts:10 long'], ['- [major] C:\\w\\src\\a.ts:10 short']), 1],
     ['numbered and bold finding lines', two(['1. **[major]** a.ts:1 x'], ['- [major] a.ts:1 x']), 1],
+    // Open item 27 (inspector 2026-12-12, L3): the summary under a heading with no colon is a section too.
+    ...['## Findings', '**Findings**', 'FINDINGS', '### Findings (summary)'].map((h): [string, string, number] =>
+      [`the summary under "${h}" counts once`, `VERDICT: CHANGES\nFINDINGS:\n- [major] a.ts:3 long\n\n${h}\n- [major] a.ts:3 short`, 1]),
+    ['control: a prose line that starts with "Findings" is no heading', 'VERDICT: CHANGES\nFINDINGS:\n- [major] a.ts:3 x\nFindings below are new\n- [major] a.ts:3 y', 2],
+    // Open item 27 (L4): a later section's finding on another line of the same file is another finding, not a repeat.
+    ['a later section adds a finding on another line of the same file: kept', two(['- [major] a.ts:3 x'], ['- [major] a.ts:40 y']), 2],
+    ['the same, after the repeat of the first', two(['- [major] a.ts:3 x'], ['- [major] a.ts:3 x', '- [major] a.ts:40 y']), 2],
+    ['the summary names the file with no line: the same finding', two(['- [major] a.ts:12 long'], ['- [major] a.ts short']), 1],
+    ['the summary names a line inside the detail\'s range: the same finding', two(['- [major] a.ts:10-20 long'], ['- [major] a.ts:15 short']), 1],
   ]
   for (const [why, answer, n] of rows) test(why, () => expect(parseVerdict(answer).findings).toHaveLength(n))  // Review of #275 F1: a new finding on the same file listed first in the summary takes nothing from the repeat.
   test('a new finding first in the summary: the repeat is dropped, the new one kept with its text', () => {
