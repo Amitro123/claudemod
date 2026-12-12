@@ -177,6 +177,13 @@ WIN_TEMP_RE = re.compile(r"^[a-z]:/users/[^/]+/appdata/local/temp/|^[a-z]:/windo
 UNEXPANDED_TEMP_RE = re.compile(r"^(\$env:temp|%temp%|\$tmpdir|\$\{tmpdir\}|\$temp)(/|$)", re.I)
 
 
+def _fold(p: str) -> str:
+    """A path as the file system compares it: normalized, in lower case (macOS and Windows ignore case), and with
+    macOS's `/private/tmp` and `/private/var` read as the `/tmp` and `/var` that link to them."""
+    n = posixpath.normpath(p.replace("\\", "/")).lower()
+    return n[len("/private"):] if re.match(r"^/private/(tmp|var)(/|$)", n) else n
+
+
 def is_scratch(p: str, cwd: Path | None = None) -> bool:
     """Whether a write lands in scratch, by where it ends up: the path is resolved against the agent's folder and
     normalized (`/tmp/../repo/x` is in the repo). Inside the working folder nothing is scratch but the audit's own
@@ -191,10 +198,9 @@ def is_scratch(p: str, cwd: Path | None = None) -> bool:
             norm = posixpath.normpath(raw)
             return not norm.startswith("..") and norm.split("/")[0] == ".inspector-run"
         raw = str(cwd).replace("\\", "/").rstrip("/") + "/" + raw
-    norm = posixpath.normpath(raw)
-    low = norm.lower() + "/"
+    low = _fold(raw).rstrip("/") + "/"
     if cwd is not None:
-        base = posixpath.normpath(str(cwd).replace("\\", "/")).lower().rstrip("/") + "/"
+        base = _fold(str(cwd)).rstrip("/") + "/"
         if low.startswith(base):
             return low[len(base):].split("/")[0] == ".inspector-run"
     if WIN_TEMP_RE.match(low) or any(low.startswith(r) for r in TEMP_ROOTS):
@@ -372,14 +378,16 @@ def _read(command: str, cwd: Path, here: str | None, depth: int) -> list[str] | 
 
     def glob_in_scratch(w: str) -> bool:
         """A glob the shell expands stays in scratch: the folder before its first pattern is scratch and does not
-        hold the checkout, and no `..` follows the pattern (`/tmp/rep*` can be the checkout `/tmp/repo`)."""
+        hold the checkout (`/tmp/rep*` can be the checkout `/tmp/repo`, `/TMP/*` too on macOS), and nothing after
+        it can be `..` (a literal `..`, or a part starting with `.` or `[`: before bash 5.2 `.*` matches `..`)."""
         parts = w.replace("\\", "/").split("/")
         i = next(k for k, part in enumerate(parts) if _GLOB_RE.search(part))
-        if ".." in parts[i:]:
+        if any(part == ".." or (part[:1] in (".", "[") and part != ".") for part in parts[i:]):
             return False
-        folder = posixpath.normpath("/".join(parts[:i]) or "/")
-        home = posixpath.normpath(str(cwd).replace("\\", "/"))
-        holds = folder == "/" or home == folder or home.startswith(folder.rstrip("/") + "/")
+        folder = _fold("/".join(parts[:i]) or "/")
+        home = _fold(str(cwd))
+        holds = folder in ("/", ".") or bool(re.fullmatch(r"[a-z]:", folder)) or home == folder or \
+            home.startswith(folder.rstrip("/") + "/")
         return not holds and is_scratch(folder + "/_", cwd)
 
     def in_scratch(p: str, base: str | None) -> bool:

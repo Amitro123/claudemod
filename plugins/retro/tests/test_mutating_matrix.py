@@ -176,6 +176,15 @@ ROWS: list[tuple[str, bool, str]] = [
     (f"rm -rf {SCR}/*/../../../../../../home/user/repo", True, "a .. after the glob"),
     (f"rm -rf {SCR}/*.pyc", False, "control: a glob inside a scratch folder"),
     (f"cd {SCR} && rm -rf ./*", False, "control: a relative glob after a cd into scratch"),
+    # review of #281 round 2, F3: before bash 5.2 (or with globskipdots off) `.*` and `.[.]` match `..`
+    ("rm -rf /tmp/x/.*/.*/home/user/repo", True, "a .* pattern can be .."),
+    ("rm -rf /tmp/x/.[.]/.[.]/home/user/repo", True, "a .[.] pattern can be .."),
+    ("rm -rf /home/user/scratchpad/.*/repo", True, "a .* after the scratchpad marker"),
+    ("git -C /tmp/x/.*/.*/home/user/repo commit -m x", True, "the same as git -C's path"),
+    ("cd /tmp/x/.* && rm -rf ./.*/home/user/repo", True, "the same through a cd"),
+    ("D=/tmp/x/.*/.*; rm -rf $D/home/user/repo", True, "the same through a variable"),
+    (f"rm -rf {SCR}/[.]*", True, "fail closed: a bracket can stand for the leading dot"),
+    (f"rm -rf {SCR}/x/*.tmp", False, "control: a * that can't match a dot name"),
 ]
 
 # review of #281, F2: a checkout under a temp root, a setup is_scratch supports (its docstring)
@@ -185,6 +194,21 @@ TMP_ROWS: list[tuple[str, bool, str]] = [
     ("rm -rf /tmp/*", True, "a glob over the checkout's parent"),
     ("D=/tmp/*; rm -rf $D", True, "the glob through a variable, expanded at the use"),
     ("rm -rf /tmp/other/*", False, "control: a glob in a temp folder that does not hold the checkout"),
+    # review of #281 round 2, F1/F4: case-insensitive file systems (macOS, Windows); is_scratch folds case too
+    ("rm -rf /TMP/*", True, "the checkout's parent in another case"),
+    ("rm -rf /TMP/rep*", True, "the checkout's own name in another case"),
+]
+
+# review of #281 round 2: the checkout in other places. F1/F4: a Windows temp folder in another case; F2: macOS,
+# where /tmp is /private/tmp
+CWD_ROWS: list[tuple[str, str, bool, str]] = [
+    ("C:/Users/u/AppData/Local/Temp/repo", "rm -rf c:/users/u/appdata/local/temp/*", True, "Windows: lower case"),
+    ("C:/Users/u/AppData/Local/Temp/repo", "rm -rf C:/Users/u/AppData/Local/Temp/other/*", False,
+     "control: Windows, another temp folder"),
+    ("/private/tmp/repo", "rm -rf /tmp/*", True, "macOS: /tmp is the checkout's /private/tmp"),
+    ("/private/tmp/repo", "rm -rf /tmp/repo/x", True, "macOS: a path in the checkout through /tmp"),
+    ("/tmp/repo", "rm -rf /private/tmp/repo/x", True, "macOS: the other way round"),
+    ("/private/tmp/repo", "rm -rf /tmp/other/x", False, "control: macOS, another temp folder"),
 ]
 
 
@@ -202,3 +226,8 @@ def test_powershell_keeps_the_plain_match() -> None:
     # PowerShell isn't parsed as a POSIX shell: the plain match stands, as before.
     assert A.mutating_outside_scratch("Remove-Item -Recurse x", CWD, shell="PowerShell")
     assert A.mutating_outside_scratch(f"cd {SCR}; git commit -m m", CWD, shell="PowerShell")
+
+
+@pytest.mark.parametrize("cwd,command,counts,why", CWD_ROWS, ids=[r[3] for r in CWD_ROWS])
+def test_mutating_outside_scratch_other_checkouts(cwd: str, command: str, counts: bool, why: str) -> None:
+    assert bool(A.mutating_outside_scratch(command, Path(cwd))) is counts, why
