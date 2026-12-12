@@ -44,7 +44,8 @@ when_to_use: "The user asks for a review of a PR before it merges: 'תבדוק �
      is not kept: #268 said "not changed here" of an unescaped tool name and nobody came back to it; #257's
      round-1 finding no later round raised again stayed open until an inspector run.
 6. **Report** `mcp__factory__control` action `findings`, with `run` the review's slug (its record's folder name
-   without `.record`), one outcome per id of step 3: `fixed` (the commit and the
+   without `.record`), one outcome per id of step 3: `fixed` (the commit, read with `git rev-parse --short HEAD` after
+   the fix commit, never typed from memory: an outcome can't be corrected, and #267's named the commit before the fix; and the
    row), `not-a-bug` (why: the code, a test, a design choice), `wont-fix` (where it is tracked instead). A copy of the
    notice arriving after this (step 2 was polled) is already handled: say so in one line, change nothing.
 7. **Push, then record** on the PR, as a comment: the reviewed SHA and the base; the checks; each reviewer's verdict;
