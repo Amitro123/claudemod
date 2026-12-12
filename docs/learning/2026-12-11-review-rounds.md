@@ -48,7 +48,7 @@ The lower bars are the checks; the higher bars are the end of the review (review
 | Lesson (retro id) | Destination | Before | After | PR |
 |---|---|---|---|---|
 | The same 1589 inspector tests ran twice in every check round | test | Detection kept a folder's pytest beside its top folder's | Dropped only when the ancestor's run provably collects the same tests (no config of its own or between, nothing narrowing, every folder scanned); anything unsure stays. A root pytest whose config narrows what it collects no longer drops anything either, which was already wrong on `main`. | #262 |
-| R1: the agent audit blamed reviewers for allowed scratch work | test | 3 of 3 "broke read-only" tags in this session were false; `git -C <checkout> commit` was missed | The command is parsed as a shell; only what acts outside scratch counts. On this transcript, 3 false tags become 0; the old rule got 10 of 24 table rows wrong. | #263 |
+| R1: the agent audit blamed reviewers for allowed scratch work | test | 3 of 3 "broke read-only" tags in this session were false; `git -C <checkout> commit` was missed | #263 parsed the command as a shell and cleared what acted in scratch, but it also cleared what it didn't model (30 of 33 real mutations, found by a review after the merge). #277 reads only an allow-list and keeps the plain match for anything else. On this transcript #263's 3 false tags became 0, and #277 brings back 6 (scratch scripts with loops or `$(...)`): the price of never tagging less than the plain match. | #263, #277 |
 | R2: three PRs numbered open items on their own branches | check | Items 22/23/24 picked per branch; GitHub conflicts and number collisions | New items are fragments (`docs/open-items.d/`), numbered at the release; CI refuses a new item in the file itself | #264 |
 | R3: a test helper glued its extra lines onto the verdict | test | A test in #260 passed for another reason than its own | The helper ends extra lines with a newline; a row checks the verdict parses | #265 |
 | R4: `clean_checkout.py` run before the commit | guidance | `main`'s count read as a pass (366, then 376) | A fix-issue gotcha: commit first | #266 |
@@ -83,3 +83,40 @@ These are the points of the learning curve (README): the next retro adds its row
 - Checks: seconds until the checks finished, from the review record.
 - Agent audit: false "read-only" tags (expected 0 after #263).
 - Shared-file conflicts after a merge (expected 0 in `docs/open-items.md` after #264).
+
+## The second day (2026-12-12): why the PR count grew
+
+The plan was to close the open PRs. Instead each fix opened the next one: #271 → the inspector → #272 → #274 →
+#275, and #273 → #276. The causes, and what was changed:
+
+| Cause | Example | What changed |
+|---|---|---|
+| Features added inside fix PRs | #274 (keep what a run saw) grew out of a fix round | Rule for the day: no new feature until the open PRs close |
+| Every minor fixed in its own PR | #276 for #273's minors | A minor is fixed in the PR only when it is a one-line change; otherwise `docs/open-items.d`, not a new PR |
+| A merge before the review ran | #273 and #263 merged before their reviews; #263's review then found it failed open | Merge only after the review; review-pr keeps a PR a draft until its fixes are pushed |
+| The factory's findings arrived twice | review-pr step 2 polled the record in the same turn; the factory's message, which waits for the turn to end, came after as a late copy, after every review | review-pr step 2 ends the turn and waits for the message; the record is the fallback (#267) |
+
+### #263 to #277: a parser that clears what it doesn't know
+
+| Round | Design | Findings | What they were |
+|---|---|---|---|
+| #263 (reviewed after merge) | parse, clear what acts in scratch | 14 (12 upheld) | 30 of 33 trigger commands tagged before, untagged after: eval, `bash -lc`, sudo, `$(...)`, `cd -`, subshells, a push from a scratch clone |
+| #277 round 1 | deny-list of unmodelled constructs | 15 (15 upheld) | the deny-list leaked: here-doc to `/bin/bash` or ssh, `$X`, `GIT_DIR`, `-c core.worktree`, `$'...'`, `su -c` |
+| #277 round 2 | allow-list | 6 (6 upheld) | narrow cases inside it: a comment with an apostrophe, an assignment behind `&&`, `mv --target-directory=` |
+
+Lesson: a parser that decides what is allowed reads an allow-list and falls back to the old rule for anything
+else. A deny-list of "what we don't model" keeps leaking. Each round's findings were reproduced by running the
+change on hard inputs, not by reading.
+
+### The inspector run after the merges (since 45359e2)
+
+18 leads verified: 3 real, 14 real-low, 1 not real. No new regression from the merged PRs; every real lead was a gap
+older than its PR or a list left incomplete. The weak base was agent-audit's `MUTATING_RE`, which three fixes in a row
+rested on without anyone checking it: its trailing `\b` hid `mv ./a ./b`, `mv -f` and `rm -fr` (fixed in #277). The rest
+are in `docs/open-items.d/docs-learning-log.md`. Case file: `docs/inspector/2026-12-12-case.md`.
+
+### Mistakes of the session itself
+
+- A probe script wrote its output to `./agents.py` and `git add -A` committed it (b60d821). A regular merge put it
+  in `main`'s history (not its tree). Stage named files, not `-A`, after running probes from the repository root.
+- A review that the person had to approve died twice when the session restarted while waiting (#273, #265).

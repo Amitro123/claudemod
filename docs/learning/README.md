@@ -47,7 +47,8 @@ the next session's number moves.
 | Retro | Review findings (refuted) | Majors found by running / by reading | Seconds of checks per review | False "read-only" tags in the audit | Shared-file conflicts |
 |---|---|---|---|---|---|
 | 2026-12-11 | 21 (0), plus 2 batch faults after merge (#268, #269) | 4 / 0 | about 228 (4.2-7.6 min with the machine shared) | 3 of 3 | 3 PRs set to conflict in `docs/open-items.md` |
-| next | | | expected about 172 after #262 | expected 0 after #263 | expected 0 after #264 |
+| 2026-12-12 | #263 after merge 14 (2 not upheld), #277 rounds 15 (0) and 6 (0) | every major by running a probe, none by reading alone (not counted per finding) | not measured | 0 after #263, then 6 after #277 (fail-closed) | 0 |
+| next | | | expected about 172 after #262 | the 6 scratch scripts of 2026-12-11 stay tagged unless the parser learns loops | expected 0 after #264 |
 
 The rows before 2026-12-11 weren't recorded this way. Their lessons are in the table above, and their numbers are in
 each plugin's CHANGELOG and in the `references/run-log.md` of the skills they changed.
