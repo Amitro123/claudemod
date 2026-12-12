@@ -1,0 +1,1 @@
+| 2026-12-12 | ci: a PR ready to merge carries a review record of its head | 0 yes (4 of 4 answered; typesafe/jev-1.13, $0.0003; run on 1d3f7ae) | — (nothing flagged; a new CI check, replayed on the day's 20 PRs) |
