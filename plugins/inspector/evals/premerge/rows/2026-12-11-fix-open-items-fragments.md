@@ -1,1 +1,0 @@
-| 2026-12-11 | tools: open items are fragments too, numbered at the release | 0 yes (4 of 4 answered; typesafe/jev-1.13, $0.0003; run on 5b08506) | — (nothing flagged; a collate/check rule the four questions do not cover) |

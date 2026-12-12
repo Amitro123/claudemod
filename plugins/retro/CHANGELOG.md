@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+## 0.4.4 (2026-12-12)
+
+`/retro:agent-audit`'s read-only check fails closed: it clears a command only when an allow-list reads every part of it.
+
+- Fixed: `/retro:agent-audit` stopped tagging real changes to the checkout that the earlier plain match caught. The
+  command parser added in the previous fix cleared constructs it did not model, such as `eval`, `bash -lc`, wrappers
+  (`sudo`, `env`, `timeout`, `su -c`), `$(...)`, here-docs fed to a shell, `cd -`, a cd after `;`, `GIT_DIR`, and a
+  `git push` from a scratch clone. It now reads only an allow-list: known heads, a cd joined by `&&`, plain
+  words, and a line that is only `cat > <path> <<'EOF'`. A comment, a variable set behind `&&`/`||`/`|`, or a
+  flag carrying a path (`mv --target-directory=`) is not read. Anything else keeps the plain match, so it never tags
+  less than the plain match does. Scratch scripts with loops or `$(...)` are tagged again, as they were before the
+  previous fix. `git checkout -- <path>`, `mv ./a ./b`, `mv -f`, `rm -fr` and `rm -f` were never matched (a `\b`
+  after a non-word character), and now they are. `git --git-dir=<scratch>` with no `--work-tree` counts for
+  `reset`, `checkout` and `clean`, whose work tree is where the command runs.
+- Fixed: `/retro:agent-audit` tagged a sub-agent "broke the brief's read-only rule" for scratch work its brief
+  allows: a git repo built under the scratchpad (`cd <scratch> && git commit`), a script written as quoted text, or
+  `git commit` passed as a string to a function. The check now parses the command as a shell does and counts only
+  what acts outside scratch. It also no longer misses `git -C <checkout> commit`, which it used to let through.
+
 ## 0.4.3 (2026-12-03)
 
 Masking keeps an escaped quote inside a `curl -u` credential, a budget per any unit keeps its unit, and a digest names the other copies of a split session.

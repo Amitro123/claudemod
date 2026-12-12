@@ -1,1 +1,0 @@
-- Tests: an approver answer with a kaizen `PROCESS:` marker still escalates a change to an `escalate_paths` file (round 2 of #258's review, F1).
