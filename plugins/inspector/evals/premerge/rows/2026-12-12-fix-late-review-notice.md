@@ -1,0 +1,1 @@
+| 2026-12-12 | factory, review-pr: the findings message says when it is a copy; a reviewer's report ends its turn | 0 yes (4 of 4 answered; typesafe/jev-1.13, $0.0002; run on 341eae6) | — (nothing flagged; a prompt line, a tool answer, two skill lines) |
