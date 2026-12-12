@@ -1,2 +1,0 @@
-- Fixed: a reviewer that wrote its findings out and then listed them again in the closing block had each finding counted twice (the ledger, the skeptic's load and the outcome count); a later section's finding with the severity and file of an earlier one is now the same finding.
-- Added: an entry of `docs/factory/open-findings.md` that a later run's reviewer checks is fixed (`FIXED EARLIER: <place>`, on a file the change touches) is deleted by the approved run, in the same commit, so the file doesn't only grow.

@@ -4,6 +4,58 @@ Earlier releases are described in the repository README.
 
 ## Unreleased
 
+## 0.29.0 (2026-12-12)
+
+A path floor under the approver (escalate_paths), a stop for review rounds that don't converge, a project file of what a run left open, a kaizen log of process failures, and checks the builder can't fix are no longer sent to it.
+
+- Added: a kaizen log of process failures, `.factory/kaizen.jsonl`. The intake, the builder and the approver may end with a `PROCESS:` / `PROCESS WHY:` pair when a run hit a failure of the factory's process itself (a tool or environment gap no change can fix, a repository detail a step read wrong), not a bug in the feature's code; the factory appends it as one JSON line (run, role, round, date), and the last 10 entries go, capped and quoted as data, into later runs' intake and spec-writer prompts (`hooks/kaizen.ts`). The marker changes no decision and never blocks a run; `docs/open-items.md` stays for code bugs.
+- Fixed (review of this PR, factory security/code round 1): `oneLine` cleaned C0 controls but left C1 controls
+  (e.g. NEL) and bidi override/isolate characters, which could read as a new line outside an entry's `> `
+  quote; both are stripped now. `.factory/kaizen.jsonl` also grew without bound — every intake and spec-writer
+  spawn reparsed the whole file even though only the last 10 entries are ever shown; a write now trims it to
+  the last `KAIZEN_MAX_LINES` (200).
+- Fixed (review-pr of this PR): the intake's `PROCESS:` marker is kept only when it accepts the request, so text
+  from a rejected or questioned request no longer reaches the next runs' prompts; U+061C (Arabic letter mark) is
+  now stripped with the other bidi controls, and the sanitiser's invisible ranges are written as escapes.
+- Fixed: check detection ran the same python tests twice. When the repository has no root pytest, a touched
+  folder's own pytest (`pytest -q plugins/inspector`) was kept beside its top folder's (`pytest -q plugins`),
+  and a spec's `pytest -q <folder>` was added inside one already run: in this repository 56 s more in every
+  check round. A plain pytest of a folder now goes only when an ancestor's (or the root's) run provably collects
+  the same tests: no pytest config of its own or between the two, nothing that narrows the ancestor's run
+  (`testpaths`, `norecursedirs`, `--ignore`, `--deselect`, a conftest's `collect_ignore`), every folder on the
+  way scanned. A root pytest whose config narrows what it collects no longer drops a folder's pytest either.
+  `.factory/checks.json` and the checks option are left as written.
+- Fixed: `evals/run-all.sh` exited 0 when a case's evaluator failed or its result was incomplete, because it dropped each `claude plugin eval` status and exited with the summary printer's. It now deletes a stale result before each case, keeps the evaluator's status, checks each result with inspector's `check_eval_output.py` (every requested arm and run, scored, graded, no `error`), and exits 1 with a `FAILED:` line after the table when any case failed or is incomplete, as inspector's runner does since #226.
+- Changed (#191, the checks step only): a check that fails for a reason the builder can't fix here is no longer sent to it for a fix pass it can't win. `envFailure` (`hooks/flow.ts`) reads the check's whole output: `No module named X` for a package outside the project, a pytest collection error (exit 2), a program the shell can't find (`sh: 1: jest: not found`, `command not found`, Windows' `is not recognized`), or `claude plugin test` on a plugin with no hooks module. A guard keeps a failure the branch caused for the builder: the output names a file the branch changed, shows `SyntaxError`, `IndentationError`, `NameError` or `cannot import name`, the missing module is the project's own or in a changed folder, or the missing program is a path or a script the branch changed. If git can't list the branch's changes, nothing is classified. Such a check is marked on the run (`FAILED for a reason outside the change (...)`), its reason goes to the record, the check notes and the stats, and the run goes on to the reviewers (or stops for the person with `baseFailures: stop`), as an old failure does.
+- Changed: the builder, sent a red check, can answer `CANNOT FIX: <command> -- <why>` for a failure outside the repository. That check, still failing the same way, is not sent to it again: the run stops for the person with the builder's reason, never on to the reviewers, and a Retry stops there again without a builder round. A claim for a check it wasn't sent is ignored.
+- Tests: an approver answer with a kaizen `PROCESS:` marker still escalates a change to an `escalate_paths` file (round 2 of #258's review, F1).
+- Fixed: review rounds that don't converge (a round with as many blocker or major findings as the one before, on a file that one named too) no longer start another builder round: the run stops for the person, with the findings, instead (#259; a run on a detector change had spent 3 rounds, about 167 minutes and $15).
+- Fixed: an approved PR's handoff lists the blocker and major findings no builder round fixed, first under "Not fixed"; before, only minor ones were listed and the open majors showed only in the status (#259).
+- Fixed: a run stopped for not converging tells the person what the approver would have flagged (no check ran, failing builder tests, paths that always need a person), and names files relative to the worktree, so an issue comment doesn't show a local home directory (#259, review of #271).
+- Fixed: a reviewer that wrote its findings out and then listed them again in the closing block had each finding counted twice (the ledger, the skeptic's load and the outcome count); a later section's finding with the severity and file of an earlier one is now the same finding.
+- Added: an entry of `docs/factory/open-findings.md` that a later run's reviewer checks is fixed (`FIXED EARLIER: <place>`, on a file the change touches) is deleted by the approved run, in the same commit, so the file doesn't only grow.
+- Added: what an approved run leaves open (findings no builder round fixed, and what its reviewers didn't check) is kept in the project, in `docs/factory/open-findings.md`, committed on the run's branch; later runs' intake, spec-writer and reviewers (for the files they touch) read it back as data.
+- Fixed: a finding sent to the builder was forgotten when the next round's reviewers didn't repeat it; they are now given every finding of the round before to check again, and a rework after a stall keeps them.
+- Fixed: a builder's CANNOT FIX claim holds across builder rounds; a later round that didn't restate it sent the claimed check back to the builder (docs/open-items.md item 21; inspector run of 2026-12-11).
+- Fixed: the stop for review rounds that don't converge recognises the same file written as `a.ts:10,20`, `a.ts:L10`, `a.ts#L10`, `a.ts(10)`, in bold, in brackets, with backticks around the path only, as a GitHub link or ending a sentence, and keeps a path with a space, parentheses or brackets whole (`app/(auth)/page.tsx`, `pages/[id].tsx`), so two files are never taken for one.
+- Fixed: a missing tool's name with a backtick, an `@`, a control character, or a bidi or invisible Unicode character in a check's output is no longer put into the prompts' code span; the failure stays the builder's.
+- Fixed: a reviewer's prompt asked it to check a parser against hard inputs "with a scratch input if you can build
+  one", but never said where. Two reviewers on the same run wrongly believed the guard blocked any scratch repo and
+  left the check NOT CHECKED. The prompt now says what each run kind allows: `mkdir /tmp/x` first, then a file or
+  `git init` by absolute path; in a review run git add/commit/merge are refused and `git clone` gives a repo with
+  history, in a feature run a scratch repo with commits is fine.
+- Added: a path floor under the approver. When the approver approves and the run's branch touches a file of `escalate_paths` (CI and workflow config, dependency manifests and lockfiles, secret- and auth-looking names, by default), the run escalates to you anyway. The reason names each file and the pattern it matched, and the run record gets a `path rules` entry; `autoPr` can't go past it, and a branch whose changed files git can't list escalates too. `.factory/config.json` can replace the list (`escalate_paths`, `[]` turns it off) or add to it (`escalate_paths_extra`). This repository adds `plugins/factory/*`: put `{ "escalate_paths_extra": ["plugins/factory/*"] }` in the main checkout's `.factory/config.json`. Why: the approver's own judgment flagged a CI change in one round and missed it in another (PR #255).
+- Fixed (review of this PR, factory code/security round 1): the default manifest patterns missed `requirements/*`
+  (pip's folder layout), `constraints.txt`, `Dockerfile`, `.github/dependabot.yml`, `.pre-commit-config.yaml` and
+  `.yarnrc.yml`; added. `.factory/config.json` itself, the floor's own control, is now also a default escalation
+  path, so a repository that chooses to track it can't quietly weaken `escalate_paths` on a branch that still
+  gets an APPROVE.
+- Fixed (review-pr of this PR): a pattern with a `/` (`.github/workflows/*`, `plugins/factory/*`) missed a file
+  whose name holds a newline, a carriage return, U+2028 or U+2029, which `git diff -z` prints raw; it matches now.
+  A pattern written `/package.json` or `plugins/factory/` (leading or trailing `/`) matched nothing; a leading `/`
+  is now the root and a trailing `/` the whole folder. A matched file name reaches the issue comment in a code
+  span, escaped onto one line, with no `@name` mention.
+
 ## 0.28.1 (2026-12-02)
 
 Four parsers read the shapes their input really takes: file names git quotes or ends with a tab (UI reviewers for a `.tsx` named with a space or in Hebrew), dependency lists, "don't push" in its common forms, and a FIXED ruling in the approver's prompt.
@@ -38,7 +90,6 @@ Found by running a factory review of this repository's #149 and auditing its age
 ## 0.27.0 (2026-11-19)
 
 Factory v2: the intake, the review route by risk, `.factory/config.json`, the gate on the latest base before the PR, `autoMerge`, cost per run, GitHub issues as the queue, and several runs at once. Also every fix listed below that was waiting for a release.
-
 
 - Added: **the intake** (the `intake` option, on by default). Before the spec, an intake agent on opus weighs the feature, read as quoted data: ACCEPT with a scope the spec-writer is held to, NEEDS-INFO with up to three questions (`/factory rework <answers>` asks it again), or REJECT with why (`/factory approve` builds it anyway, recorded as the person's call). It names the risk (low, medium, high) and the surfaces (ui, security). An answer with no `INTAKE:` line decided nothing and waits for Retry; verdicts that disagree read as NEEDS-INFO, a missing risk as high, missing surfaces as both. The pane and the band draw it as its own step.
 - Added: **the review route by risk** (with the intake on). Before each review round a script picks the reviewers from the intake's risk and surfaces and the diff: code always (haiku at low risk, sonnet otherwise, opus when the diff calls for depth); security on opus only for a security surface, high risk or a sensitive diff; `ux` (sonnet) and `ui-design` (haiku) for a UI surface or UI files in the diff. Rules only add review, and a reviewer that ran once runs every later round. A routed-out reviewer is drawn as skipped, left out of the approver's verdicts and named to it as routed out. The spec-writer, builder and approver run on opus. The route's reasons are in the run's record.
