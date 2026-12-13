@@ -1,0 +1,1 @@
+| 2026-12-12 | factory: a findings heading with no colon starts a section; a later finding on another line is kept | 0 yes (4 of 4 answered; typesafe/jev-1.13, $0.0002; run on 262e2b8, rerun on 05a4c5a after the review) | — (nothing flagged in either run; the factory review found a slow regex (ReDoS) on reviewer output, which the four questions do not cover) |

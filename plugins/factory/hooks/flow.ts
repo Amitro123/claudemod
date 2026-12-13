@@ -198,6 +198,18 @@ export function parseNotChecked(answer: string): string[] | undefined {
   return out.slice(0, 12)
 }
 
+// A line that opens a findings section: `FINDINGS:` with or without text, or a heading of the word with at most a
+// note (`## Findings`, `**Findings**`, `### Findings (summary)`, `## Findings Summary`, `FINDINGS (summary):`). Open
+// item 27: a summary under a heading with no colon was counted twice. Read in steps, each one run of a class, so a
+// long line takes linear time (review of #283 F1: one regex with adjacent `\s*` took seconds on a run of spaces).
+export function isFindingsHeading(raw: string): boolean {
+  const m = /^[\s*_>#-]*findings/i.exec(raw)
+  if (!m) return false
+  const rest = raw.slice(m[0].length).replace(/^\*+/, '')
+  if (rest.startsWith(':')) return true
+  return /^(?:\([^)]*\)|summary)?(?:\**:)?\**$/i.test(rest.trim())
+}
+
 // A reviewer ends with:  VERDICT: PASS | CHANGES  and  FINDINGS:  "- [major] path:line what and why".
 // No verdict, or both, reads as CHANGES, so a confused reviewer can't wave a change through. So does
 // a PASS that lists a blocker or major finding: the verdict and the findings disagree, and the safe
@@ -221,7 +233,7 @@ export function parseVerdict(answer: string): { state: 'pass' | 'changes'; findi
     } else if (open && /^\s+\S/.test(raw) && !/^\s*[A-Z][A-Z ]+:/.test(raw)) open.text = `${open.text} ${raw.trim()}`.slice(0, 1200)
     else {
       open = null
-      if (/^[\s*_>#-]*FINDINGS\**:/i.test(raw) && findings.length) section++
+      if (findings.length && isFindingsHeading(raw)) section++
     }
   }
   // A finding of a later section with the severity and file of one in an earlier section is that one again, said
@@ -234,6 +246,20 @@ export function parseVerdict(answer: string): { state: 'pass' | 'changes'; findi
     const y = fileOfWhere(b)
     return x === y || (!!x && !!y && (x.endsWith(`/${y}`) || y.endsWith(`/${x}`)))
   }
+  // The lines a place names (`a.ts:12`, `a.ts:12-14`), or null with none. Two places on one file are one finding
+  // only when either names no line or their lines meet: a later section's finding on another line is a new one
+  // (open item 27: it was dropped as a repeat).
+  // The forms fileOfWhere strips: `:12`, `:L12`, `:12-14`, `:12–14`, `:12:5` and `:12,5` (a column), `#L12`,
+  // `#L12-L14`, `(12)`, `(12,5)` (review of #283 F2).
+  const linesOf = (w: string): [number, number] | null => {
+    const m = /(?::L?|#L|\()(\d+)(?:\s*[-–]\s*L?(\d+))?(?:[:,]\s*\d+)?\)?[.,;:]*$/.exec(norm(w))
+    return m ? [Number(m[1]), Number(m[2] ?? m[1])] : null
+  }
+  const linesMeet = (a: string, b: string) => {
+    const x = linesOf(a)
+    const y = linesOf(b)
+    return !x || !y || (x[0] <= y[1] && y[0] <= x[1])
+  }
   const samePlace = (a: string, b: string) => {
     const x = norm(a)
     const y = norm(b)
@@ -241,7 +267,7 @@ export function parseVerdict(answer: string): { state: 'pass' | 'changes'; findi
   }
   const taken = new Set<Finding>()
   const drop = new Set<Finding>()
-  for (const match of [samePlace, sameFile]) {
+  for (const match of [samePlace, (a: string, b: string) => sameFile(a, b) && linesMeet(a, b)]) {
     for (const f of findings) {
       if (drop.has(f)) continue
       const k = sectionOf.get(f)!

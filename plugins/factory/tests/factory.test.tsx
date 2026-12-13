@@ -4638,8 +4638,37 @@ describe('parseVerdict: a FINDINGS section said twice counts once', () => {
     ['a relative path in the detail, an absolute one in the summary', two(['- [major] src/a.ts:10 long'], ['- [major] /w/tree/src/a.ts:10 short']), 1],
     ['a Windows path in both', two(['- [major] C:\\w\\src\\a.ts:10 long'], ['- [major] C:\\w\\src\\a.ts:10 short']), 1],
     ['numbered and bold finding lines', two(['1. **[major]** a.ts:1 x'], ['- [major] a.ts:1 x']), 1],
+    // Open item 27 (inspector 2026-12-12, L3): the summary under a heading with no colon is a section too.
+    ...['## Findings', '**Findings**', 'FINDINGS', '### Findings (summary)'].map((h): [string, string, number] =>
+      [`the summary under "${h}" counts once`, `VERDICT: CHANGES\nFINDINGS:\n- [major] a.ts:3 long\n\n${h}\n- [major] a.ts:3 short`, 1]),
+    ['control: a prose line that starts with "Findings" is no heading', 'VERDICT: CHANGES\nFINDINGS:\n- [major] a.ts:3 x\nFindings below are new\n- [major] a.ts:3 y', 2],
+    // Open item 27 (L4): a later section's finding on another line of the same file is another finding, not a repeat.
+    ['a later section adds a finding on another line of the same file: kept', two(['- [major] a.ts:3 x'], ['- [major] a.ts:40 y']), 2],
+    ['the same, after the repeat of the first', two(['- [major] a.ts:3 x'], ['- [major] a.ts:3 x', '- [major] a.ts:40 y']), 2],
+    ['the summary names the file with no line: the same finding', two(['- [major] a.ts:12 long'], ['- [major] a.ts short']), 1],
+    ['the summary names a line inside the detail\'s range: the same finding', two(['- [major] a.ts:10-20 long'], ['- [major] a.ts:15 short']), 1],
+    // Review of #283, F3: a heading with a word or a note after it.
+    ...['FINDINGS (summary):', '## Findings Summary', '**Findings** (summary)'].map((h): [string, string, number] =>
+      [`the summary under "${h}" counts once`, `VERDICT: CHANGES\nFINDINGS:\n- [major] a.ts:3 long\n\n${h}\n- [major] a.ts:3 short`, 1]),
+    // F4: a heading followed by an indented line, before the repeat.
+    ['a heading, an indented note, then the repeat', 'VERDICT: CHANGES\nFINDINGS:\n- [major] a.ts:3 long\n\n## Findings\n  the same, shorter\n- [major] a.ts:3 short', 1],
+    // F2: the other forms of a line a model writes (as fileOfWhere strips them).
+    ['#L lines that differ: two', two(['- [major] a.ts#L3 x'], ['- [major] a.ts#L40 y']), 2],
+    ['#L lines that meet: one', two(['- [major] a.ts#L10-L20 x'], ['- [major] a.ts#L15 y']), 1],
+    [':L lines that differ: two', two(['- [major] a.ts:L3 x'], ['- [major] a.ts:L40 y']), 2],
+    ['(N) lines that differ: two', two(['- [major] a.ts(3) x'], ['- [major] a.ts(40) y']), 2],
+    ['a line and column after a comma, lines that differ: two', two(['- [major] a.ts:3,5 x'], ['- [major] a.ts:40,5 y']), 2],
+    ['an en-dash range that holds the line: one', two(['- [major] a.ts:10–20 x'], ['- [major] a.ts:15 y']), 1],
   ]
-  for (const [why, answer, n] of rows) test(why, () => expect(parseVerdict(answer).findings).toHaveLength(n))  // Review of #275 F1: a new finding on the same file listed first in the summary takes nothing from the repeat.
+  for (const [why, answer, n] of rows) test(why, () => expect(parseVerdict(answer).findings).toHaveLength(n))
+  // Review of #283, F1: the heading test is linear; a long run of spaces or stars after the word took seconds.
+  test('a long run of spaces or stars after FINDINGS is read in linear time', () => {
+    for (const line of ['FINDINGS' + ' '.repeat(3000) + 'x', '## Findings' + '*'.repeat(3000) + 'x', 'FINDINGS (' + ' '.repeat(3000) + 'x', ' '.repeat(3000) + 'x']) {
+      const t = performance.now()
+      parseVerdict(`VERDICT: CHANGES\nFINDINGS:\n- [major] a.ts:3 x\n${line}\n- [major] a.ts:3 y`)
+      expect(performance.now() - t).toBeLessThan(100)
+    }
+  })  // Review of #275 F1: a new finding on the same file listed first in the summary takes nothing from the repeat.
   test('a new finding first in the summary: the repeat is dropped, the new one kept with its text', () => {
     const v = parseVerdict(two(['- [blocker] a.ts:10 A in detail'], ['- [blocker] a.ts:200 B is new', '- [blocker] a.ts:10 A short']))
     expect(v.findings.map(f => f.text)).toEqual(['A in detail', 'B is new'])
