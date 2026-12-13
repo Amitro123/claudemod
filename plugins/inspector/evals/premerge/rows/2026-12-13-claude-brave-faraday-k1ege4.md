@@ -1,0 +1,1 @@
+| 2026-12-13 | factory: every closing marker reads in its Markdown forms | 0 yes (4 of 4 answered; typesafe/jev-1.13, $0.0005; run on 488de0c) | — (nothing flagged; one marker helper over seven parsers, table rows) |
