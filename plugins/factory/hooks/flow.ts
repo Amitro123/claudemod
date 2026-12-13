@@ -172,9 +172,23 @@ const SEVERITY: Record<string, Severity> = { blocker: 'blocker', critical: 'bloc
 export const isNone = (t: string) => /^(none|nothing|n\/a|-)?\.?$/i.test(t.trim())
 
 // A closing marker line (`KEY: value`) in the forms a model writes: a list dash, a quote, a Markdown heading (`## KEY:`),
-// bold around the key or the colon (`**KEY**:`, `**KEY:**`). Group 1 is the rest of the line. One lead for every marker
-// (inspector 2026-12-13, L1: #283 widened only the findings heading, and the others kept the old one).
-export const markerRe = (key: string, flags = 'i') => new RegExp(`^[\\s*_>#-]*(?:${key})\\**:\\**[ \\t]*(.*)$`, flags)
+// bold around the key or the colon (`**KEY**:`, `**KEY:**`). One lead for every marker (inspector 2026-12-13, L1: #283
+// widened only the findings heading, and the others kept the old one). Group 1 is the value: the rest of the line, or
+// the next line when the key's own line is empty and the next one is not a marker itself (the old parsers read it;
+// review of #284 F2). It keeps a carriage return, which callers trim (F3). The lead stays on its line, so many lines
+// of lead characters only are read in linear time (F1).
+export const markerRe = (key: string, flags = 'i') =>
+  new RegExp(`^[ \\t*_>#-]*(?:${key})\\**:\\**[ \\t]*(?:\\r?\\n(?![ \\t*_>#-]*[A-Z][A-Z ]*\\**:)[ \\t]*)?([^\\n]*)$`, flags)
+
+// The markers a reviewer's prompt asks for that its answer lacks, for the run's stats. VERDICT is missing exactly when
+// parseVerdict finds no verdict line (review of #284 F4: a word `VERDICT:` in prose counted as one).
+export function missingMarkers(answer: string): string[] {
+  return [
+    ...(!marker(answer, 'VERDICT', 'PASS|CHANGES', 'CHANGES').value ? ['VERDICT'] : []),
+    ...(!parseUnderstood(answer) ? ['UNDERSTOOD'] : []),
+    ...(!parseNotChecked(answer) ? ['NOT CHECKED'] : []),
+  ]
+}
 
 // The reviewer's own words for what the change must do: its UNDERSTOOD line, the last one.
 export function parseUnderstood(answer: string): string | undefined {
@@ -404,7 +418,7 @@ export function parseCannotFix(answer: string, sent: Check[], worktree = ''): { 
   const longestFirst = [...sent].sort((a, b) => b.cmd.length - a.cmd.length)
   for (const line of answer.split('\n')) {
     // [\s\S]: a carriage return inside the line is still the line (`.` stops at one).
-    const m = markerRe('CANNOT FIX', 'is').exec(line)
+    const m = markerRe('CANNOT FIX').exec(line)
     if (!m) continue
     const rest = m[1]!
     for (const c of longestFirst) {

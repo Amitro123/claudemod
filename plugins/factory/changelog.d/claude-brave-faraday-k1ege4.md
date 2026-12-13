@@ -10,3 +10,6 @@
   `FIXED EARLIER`, `SIZE`, the intake's `INTAKE` and fields) is now read in its Markdown forms too: under a heading
   (`## NOT CHECKED:`) or bold then colon (`**NOT CHECKED**:`). Before, a reviewer's unverified items in those forms
   were lost from the PR's "Not verified" list and the kaizen lines, and the run counted the marker as missing.
+- A marker's value written on the next line is still read (as before), a carriage return no longer keeps a TESTS
+  line in the builder's summary, and the run's "missing a marker" stat counts VERDICT missing exactly when no
+  verdict line is read (prose naming `VERDICT:` counted as one).

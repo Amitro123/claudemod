@@ -14,7 +14,7 @@ import { issueFile, parsePages, parseRestIssue, parseRestIssueList, queueLines, 
 import { envFailure, parseCannotFix } from '../hooks/flow'
 import { carriedBlock, LEFTOVERS_ASK_REVIEW, LEFTOVERS_HEAD, leftoversBlock, leftoversDoc, onChanged, parseFixedEarlier, withoutFixed } from '../hooks/leftovers'
 import { REVIEW_274 } from './support/review-274'
-import { parseBuilderTests as builderTestsOf, nextActionsOf, forbidsPush, parseBuilderTests, parseNotChecked, parseUnderstood, summaryOf } from '../hooks/flow'
+import { parseBuilderTests as builderTestsOf, nextActionsOf, forbidsPush, missingMarkers, parseBuilderTests, parseNotChecked, parseUnderstood, summaryOf } from '../hooks/flow'
 import { cleanFeature, couldNotStart, detectChecks, detectSetup, leftOut, neverCommit, slugOf, untrackedOf, modelsFor, parseDecision, parseSize, parseSkills, progressNote, titleOf, parseTasks, parseVerdict, planPrompt, specPrompt, splitChecks } from '../hooks/flow'
 import { factoryArgs, goalPrompt, startLine, factoryPlanApprovedArgs, factoryPlanResultArgs, PLAN_APPROVED_FOR_FACTORY, planApprovedForFactory, PLAN_KEPT_FOR_FACTORY, planChangesForFactory } from '../hooks/texts'
 
@@ -4799,15 +4799,45 @@ describe('every closing marker reads in its Markdown forms', () => {
       [`PROCESS, ${form}`, () => parseProcess(`${k('PROCESS')} the hook ran twice\n${k('PROCESS WHY')} not the feature`), { text: 'the hook ran twice', why: 'not the feature' }],
       [`FIXED EARLIER, ${form}`, () => parseFixedEarlier(`${k('FIXED EARLIER')} src/mw.ts:30`), ['src/mw.ts:30']],
     )
-    if (colon === ':') rows.push([`INTAKE, ${form}`, () => parseIntake(INTAKE_OK(lead))?.verdict, 'ACCEPT'])
+    rows.push([`INTAKE, ${form}`, () => parseIntake(INTAKE_OK(lead).replace('INTAKE:', `INTAKE${colon}`))?.verdict, 'ACCEPT'])
+    rows.push([`the intake's QUESTIONS, ${form}`, () => parseIntake(`INTAKE: NEEDS-INFO\nRISK: low\n${k('QUESTIONS')}\n- Which store?`)?.questions, ['Which store?']])
     rows.push(
       [`the intake's RISK, ${form}`, () => parseIntake(`INTAKE: ACCEPT\n${k('RISK')} low\nSURFACES: none`)?.risk, 'low'],
       [`SIZE, ${form}`, () => parseSize(`${k('SIZE')} large`), 'large'],
     )
   }
+  // Review of #284, F2: the old parsers read a value written on the line after its key; so do these.
+  rows.push(
+    ['UNDERSTOOD, its value on the next line', () => parseUnderstood('UNDERSTOOD:\ndo x'), 'do x'],
+    ['TESTS, its value on the next line', () => parseBuilderTests('done\nTESTS:\nnpm test -> 3 failed'), { text: 'npm test -> 3 failed', failing: true }],
+    ['SIZE, its value on the next line', () => parseSize('SIZE:\nlarge'), 'large'],
+    ['FIXED EARLIER, its value on the next line', () => parseFixedEarlier('FIXED EARLIER:\nsrc/a.ts:3'), ['src/a.ts:3']],
+    ["the intake's RISK, its value on the next line", () => parseIntake('INTAKE: ACCEPT\nRISK:\nlow\nSURFACES: none')?.risk, 'low'],
+    ['an empty marker followed by another marker takes nothing from it', () => parseUnderstood('UNDERSTOOD:\nFINDINGS: none'), undefined],
+    ['CRLF: a value on the next line', () => parseUnderstood('UNDERSTOOD:\r\ndo x\r\n'), 'do x'],
+    // F3: a TESTS line ending in a carriage return is still left out of the summary.
+    ['CRLF: TESTS left out of the summary', () => summaryOf('Changed mw.ts.\r\nTESTS: npm test -> 3 passed\r\n'), 'Changed mw.ts.'],
+    ['a carriage return inside the TESTS line', () => summaryOf('Changed mw.ts.\nTESTS: npm test\r-> 3 passed'), 'Changed mw.ts.'],
+  )
+  // F4: the stat names VERDICT missing exactly when parseVerdict finds no verdict line.
+  rows.push(
+    ['the VERDICT stat: bold verdict is present', () => missingMarkers('**VERDICT**: PASS\nUNDERSTOOD: x\nNOT CHECKED: none'), []],
+    ['the VERDICT stat: a heading verdict is present', () => missingMarkers('## VERDICT: CHANGES\nUNDERSTOOD: x\nNOT CHECKED: none'), []],
+    ['the VERDICT stat: prose naming VERDICT is no verdict', () => missingMarkers('Here is the VERDICT: see below\nUNDERSTOOD: x\nNOT CHECKED: none'), ['VERDICT']],
+    ['the VERDICT stat: the options echoed is no verdict', () => missingMarkers('**VERDICT**: PASS or CHANGES\nUNDERSTOOD: x\nNOT CHECKED: none'), ['VERDICT']],
+    ['the stat: all three missing', () => missingMarkers('nothing'), ['VERDICT', 'UNDERSTOOD', 'NOT CHECKED']],
+  )
   rows.push(
     ['control: a marker word inside prose is no marker', () => parseNotChecked('I did NOT CHECKED: this is prose'), undefined],
     ['control: no marker at all', () => parseUnderstood('nothing here'), undefined],
   )
   for (const [why, got, want] of rows) test(why, () => expect(got()).toEqual(want))
+  // Review of #284, F1: the lead does not cross lines, so many lines of lead characters only are read in linear time.
+  test('many lines of lead characters only are read in linear time', () => {
+    // No marker at all: a lead that crosses lines rescans the run from every line (1650 ms in bun before).
+    const answer = '#\n'.repeat(40000) + 'end'
+    const t = performance.now()
+    expect(parseUnderstood(answer)).toBeUndefined()
+    expect(performance.now() - t).toBeLessThan(200)
+  })
 })
