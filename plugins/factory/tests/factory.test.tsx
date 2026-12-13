@@ -4779,3 +4779,35 @@ describe('entries a later run fixed leave the file', () => {
     expect(w.toasts.at(-1)).toMatch(/could not be committed/)
   })
 })
+
+// Inspector 2026-12-13, L1: #283 read a findings heading in its Markdown forms (`##`, bold then colon), but every
+// other marker an agent closes with kept the old lead (no `#`, the colon right after the key). One lead now reads
+// them all; each row is a marker in a form a model writes, with the control of its plain form.
+describe('every closing marker reads in its Markdown forms', () => {
+  const sent = [{ cmd: 'npm test', ok: false, tail: 'E boom' }]
+  const INTAKE_OK = (lead: string) => `${lead}INTAKE: ACCEPT\nRISK: low\nSURFACES: none\nSCOPE: x\nQUESTIONS: none`
+  const rows: Array<[string, () => unknown, unknown]> = []
+  for (const [form, lead, colon] of [['plain', '', ':'], ['## heading', '## ', ':'], ['bold then colon', '**', '**:'], ['bold around', '**', ':**']] as const) {
+    const k = (key: string) => `${lead}${key}${colon}`
+    rows.push(
+      [`UNDERSTOOD, ${form}`, () => parseUnderstood(`${k('UNDERSTOOD')} do x`), 'do x'],
+      [`NOT CHECKED, ${form}`, () => parseNotChecked(`${k('NOT CHECKED')}\n- the engine`), ['the engine']],
+      [`NOT CHECKED with its item on the line, ${form}`, () => parseNotChecked(`${k('NOT CHECKED')} the engine`), ['the engine']],
+      [`TESTS, ${form}`, () => parseBuilderTests(`done\n${k('TESTS')} npm test -> 3 passed`)?.text, 'npm test -> 3 passed'],
+      [`TESTS left out of the summary, ${form}`, () => summaryOf(`Changed mw.ts.\n${k('TESTS')} npm test -> 3 passed`), 'Changed mw.ts.'],
+      [`CANNOT FIX, ${form}`, () => parseCannotFix(`${k('CANNOT FIX')} npm test -- no Postgres`, sent, '/w').map(c => c.why), ['no Postgres']],
+      [`PROCESS, ${form}`, () => parseProcess(`${k('PROCESS')} the hook ran twice\n${k('PROCESS WHY')} not the feature`), { text: 'the hook ran twice', why: 'not the feature' }],
+      [`FIXED EARLIER, ${form}`, () => parseFixedEarlier(`${k('FIXED EARLIER')} src/mw.ts:30`), ['src/mw.ts:30']],
+    )
+    if (colon === ':') rows.push([`INTAKE, ${form}`, () => parseIntake(INTAKE_OK(lead))?.verdict, 'ACCEPT'])
+    rows.push(
+      [`the intake's RISK, ${form}`, () => parseIntake(`INTAKE: ACCEPT\n${k('RISK')} low\nSURFACES: none`)?.risk, 'low'],
+      [`SIZE, ${form}`, () => parseSize(`${k('SIZE')} large`), 'large'],
+    )
+  }
+  rows.push(
+    ['control: a marker word inside prose is no marker', () => parseNotChecked('I did NOT CHECKED: this is prose'), undefined],
+    ['control: no marker at all', () => parseUnderstood('nothing here'), undefined],
+  )
+  for (const [why, got, want] of rows) test(why, () => expect(got()).toEqual(want))
+})

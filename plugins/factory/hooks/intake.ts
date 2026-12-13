@@ -6,6 +6,7 @@ import type { Intake, IntakeVerdict, Risk, Role, Run, Surface } from '../types'
 import type { Changed } from './route'
 import type { FactoryConfig } from './config'
 import { PROCESS_ASK } from './kaizen'
+import { markerRe } from './flow'
 
 // ---------- the intake's question ----------
 
@@ -48,7 +49,8 @@ const VERDICTS: IntakeVerdict[] = ['ACCEPT', 'NEEDS-INFO', 'REJECT']
 function verdictOf(answer: string): IntakeVerdict | null {
   const found = new Set<IntakeVerdict>()
   for (const line of answer.split('\n')) {
-    const m = /^[\s*_>-]*INTAKE\**:\**\s*\**\s*(ACCEPT|NEEDS[-_ ]INFO|REJECT)\b\**(.*)$/i.exec(line)
+    // The lead of markerRe (a heading, bold), with the verdict's own tail.
+    const m = /^[\s*_>#-]*INTAKE\**:\**\s*\**\s*(ACCEPT|NEEDS[-_ ]INFO|REJECT)\b\**(.*)$/i.exec(line)
     if (!m) continue
     if (/^\s*(\||\/|,|\bor\b)/i.test(m[2]!)) continue
     found.add(m[1]!.toUpperCase().replace(/[_ ]/, '-') as IntakeVerdict)
@@ -58,7 +60,7 @@ function verdictOf(answer: string): IntakeVerdict | null {
 }
 
 const field = (answer: string, key: string) =>
-  [...answer.matchAll(new RegExp(`^[\\s*_>-]*${key}\\**:\\**\\s*(.+)$`, 'gim'))].map(m => m[1]!.replace(/\*+/g, '').trim()).filter(t => t && !/^<.*>$/.test(t)).at(-1) ?? ''
+  [...answer.matchAll(markerRe(key, 'gim'))].map(m => m[1]!.replace(/\*+/g, '').trim()).filter(t => t && !/^<.*>$/.test(t)).at(-1) ?? ''
 
 // No RISK line, or one that names no level: high (the deepest review). No SURFACES line: both.
 export function parseIntake(answer: string): Intake | null {
