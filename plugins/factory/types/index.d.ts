@@ -42,7 +42,9 @@ export type Phase = 'intake' | 'spec' | 'plan' | 'build' | 'checks' | 'review' |
 // ESCALATE; Retry for the rest).
 export type Blocked =
   // by 'stall': the factory stopped a run whose review rounds don't converge (#259), not the approver.
-  | { on: 'escalate'; by?: 'stall' }
+  // by 'open-findings': the approver said APPROVE, and the factory held it: blocker or major findings of
+  // the last review round were still open (the round limit sent them to no builder).
+  | { on: 'escalate'; by?: 'stall' | 'open-findings' }
   // The intake said NEEDS-INFO or REJECT: the person answers (rework), overrides (approve) or stops.
   | { on: 'intake' }
   // Syncing with the latest base before the PR failed: a conflict, or the checks on the synced branch.

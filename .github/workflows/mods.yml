@@ -29,7 +29,7 @@ jobs:
           node-version: 22
       - run: npm i -g @anthropic-ai/claude-code@2.1.312
       - run: claude plugin test plugins/factory
-  # The factory's branch-history scan for never-commit files, against real git in disposable
+  # The factory's branch-history scan for never-commit files, and its fetch of the base before the PR, against real git in disposable
   # repositories: `claude plugin test` can't start a process. Its own job, so it runs whatever the
   # factory's kit tests do. Node 22.12+ (type stripping behind the flag, ES module detection on by
   # default); git 2.34+ (--diff-merges, SSH commit signing); ssh-keygen for the signed-commit test,
@@ -42,4 +42,4 @@ jobs:
         with:
           node-version: 22
       - run: git --version && command -v ssh-keygen
-      - run: node --experimental-strip-types --test plugins/factory/tests/history.real-git.mjs
+      - run: node --experimental-strip-types --test plugins/factory/tests/history.real-git.mjs plugins/factory/tests/sync.real-git.mjs
