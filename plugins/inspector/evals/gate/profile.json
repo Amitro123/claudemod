@@ -12,10 +12,11 @@
     "merged": {"path": "merged.json", "required": true, "kind": "json-array"},
     "handoff": {"path": "open-bugs.md", "required": true, "kind": "text"}
   },
-  "fields": {"where": "where", "verdict": "verdict", "found_by": "found_by", "merged_from": "merged_from"},
+  "fields": {"where": "where", "verdict": "verdict", "found_by": "found_by", "merged_from": "merged_from", "id": "id"},
   "dedupe_log": {"raw_count": "^- raw: (\\d+)\\s*$", "merges_heading": "## Merges", "none_marker": "- none"},
   "handoff": {"banner": "^UNVERIFIED: (\\d+) of (\\d+) leads", "rejected_prefix": "- `"},
   "unverified_values": ["unverified"],
+  "verdict_values": ["REAL", "REAL-LOW", "NOT REAL", "UNVERIFIABLE"],
   "dropped_verdicts": ["NOT REAL"],
   "invariants": [
     "artifacts.present",

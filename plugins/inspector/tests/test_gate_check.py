@@ -179,6 +179,9 @@ def test_not_real_may_be_dropped_from_merged(tmp_path):
     merged = json.loads((run / "merged.json").read_text())
     gone = merged.pop()["where"]
     w(run / "merged.json", merged)
+    # The lead's one verdict is NOT REAL (the fixture's REAL for it is taken out: a lead has one verdict).
+    v2 = [v for v in json.loads((run / "verdicts-2.json").read_text()) if v["where"] != gone]
+    w(run / "verdicts-2.json", v2)
     w(run / "verdicts-3.json", [{"where": gone, "verdict": "NOT REAL"}])
     w(run / "open-bugs.md", handoff(6))
     code, rep, _ = run_check(run)
@@ -408,6 +411,8 @@ def _suffix_run(tmp_path, suffixes=("[lead 0]", "[lead 1]")):
     uniq[0]["where"] += " " + suffixes[0]
     uniq[1]["where"] += " " + suffixes[1]
     w(run / "merged.json", [{**x, "verdict": "REAL"} for x in uniq])
+    # Each merged REAL has its verdict (the gate binds a merged verdict to its lead's).
+    w(run / "verdicts-1.json", [{"where": x["where"], "verdict": "REAL"} for x in uniq])
     w(run / "open-bugs.md", handoff(3))
     return run
 
@@ -453,3 +458,60 @@ def test_suffixed_verdict_with_no_matching_lead_is_still_an_orphan(tmp_path):
     run = _suffix_run(tmp_path)
     w(run / "verdicts-1.json", [{"where": "nowhere.py:9 [lead 0]", "verdict": "REAL"}])
     assert status(run_check(run, "--expect", "1")[1])["verdicts.no_orphans"] == "fail"
+
+
+# Review of 2026-12-15, I2: merged.matches_leads compared counts per `where`, and verdicts.no_orphans known wheres.
+# Two leads at one `where` (merge_verdicts.py joins on `id` since #262) could swap verdicts, repeat, or have one's
+# NOT REAL excuse the other's drop. Fixture: leads L1 and L2 at x.py:5, L3 at y.py:1, each with its own verdict.
+def _id_run(tmp_path, *, verdicts=None, merged=None):
+    run = tmp_path / "run"
+    l1, l2, l3 = lead("x.py:5", "first problem"), lead("x.py:5", "second problem"), lead("y.py:1")
+    w(run / "cards" / "1.json", {"case": "1", "complete": {"siblings": [l1, l2]}})
+    w(run / "sweep-1.json", [l3])
+    leads = [{**l1, "id": "L1", "found_by": "1"}, {**l2, "id": "L2", "found_by": "1"}, {**l3, "id": "L3", "found_by": "sweeper"}]
+    w(run / "leads.json", leads)
+    w(run / "dedupe.md", "# Dedupe log\n\n## Merges\n- none\n\n## Counts\n- raw: 3\n- merged: 0\n- final: 3\n")
+    vs = verdicts if verdicts is not None else [{"id": "L1", "where": "x.py:5", "verdict": "REAL"},
+                                                {"id": "L2", "where": "x.py:5", "verdict": "NOT REAL"},
+                                                {"id": "L3", "where": "y.py:1", "verdict": "REAL"}]
+    w(run / "verdicts-1.json", vs)
+    by = {v["id"]: v["verdict"] for v in vs if "id" in v}
+    m = merged(leads, by) if merged else [{**x, "verdict": by.get(x["id"], "unverified")} for x in leads]
+    w(run / "merged.json", m)
+    w(run / "open-bugs.md", handoff(len(m)))
+    return run
+
+
+ID_ROWS = [
+    # (name, merged builder or None, verdicts or None, the invariant that must fail, or None for a pass)
+    ("valid: two leads at one where, own verdicts", None, None, None),
+    ("valid: the NOT REAL lead dropped", lambda L, by: [{**x, "verdict": by[x["id"]]} for x in L if x["id"] != "L2"], None, None),
+    ("swapped verdicts", lambda L, by: [{**L[0], "verdict": "NOT REAL"}, {**L[1], "verdict": "REAL"}, {**L[2], "verdict": "REAL"}], None, "merged.matches_leads"),
+    ("the REAL lead dropped, the NOT REAL one kept", lambda L, by: [{**L[1], "verdict": "NOT REAL"}, {**L[2], "verdict": "REAL"}], None, "merged.matches_leads"),
+    ("a lead repeated in place of its neighbour", lambda L, by: [{**L[0], "verdict": "REAL"}, {**L[0], "verdict": "REAL"}, {**L[2], "verdict": "REAL"}], None, "merged.matches_leads"),
+    ("an extra row with a known where", lambda L, by: [{**x, "verdict": by[x["id"]]} for x in L] + [{**L[0], "id": "L9", "verdict": "REAL"}], None, "merged.matches_leads"),
+    ("a fabricated REAL with no verdict", lambda L, by: [{**x, "verdict": by.get(x["id"], "REAL")} for x in L], [{"id": "L1", "where": "x.py:5", "verdict": "REAL"}, {"id": "L2", "where": "x.py:5", "verdict": "NOT REAL"}], "merged.matches_leads"),
+    ("a verdict outside the allowed values", lambda L, by: [{**x, "verdict": "REALISH" if x["id"] == "L3" else by[x["id"]]} for x in L], None, "merged.matches_leads"),
+    ("an id whose where is another lead's", lambda L, by: [{**L[0], "verdict": "REAL"}, {**L[1], "verdict": "NOT REAL"}, {**L[2], "where": "x.py:5", "verdict": "REAL"}], None, "merged.matches_leads"),
+    ("a verdict naming an unknown id at a valid where", None, [{"id": "L1", "where": "x.py:5", "verdict": "REAL"}, {"id": "L2", "where": "x.py:5", "verdict": "NOT REAL"}, {"id": "L3", "where": "y.py:1", "verdict": "REAL"}, {"id": "L7", "where": "x.py:5", "verdict": "REAL"}], "verdicts.no_orphans"),
+    ("two different verdicts for one id", None, [{"id": "L1", "where": "x.py:5", "verdict": "REAL"}, {"id": "L1", "where": "x.py:5", "verdict": "NOT REAL"}, {"id": "L2", "where": "x.py:5", "verdict": "NOT REAL"}, {"id": "L3", "where": "y.py:1", "verdict": "REAL"}], "verdicts.no_orphans"),
+]
+
+
+@pytest.mark.parametrize("name,merged,verdicts,fails", ID_ROWS, ids=[r[0] for r in ID_ROWS])
+def test_id_aware_reconciliation(tmp_path, name, merged, verdicts, fails):
+    rep = run_check(_id_run(tmp_path, verdicts=verdicts, merged=merged), "--expect", "1")[1]
+    st = status(rep)
+    if fails is None:
+        assert st["merged.matches_leads"] == "pass" and st["verdicts.no_orphans"] == "pass", rep
+    else:
+        assert st[fails] == "fail", rep
+
+
+def test_legacy_leads_without_ids_bind_by_where(tmp_path):
+    """A leads.json no merge numbered: verdicts and merged rows bind by `where`; a swap between two such leads fails."""
+    run = build(tmp_path)
+    merged = json.loads((run / "merged.json").read_text())
+    merged[0]["verdict"] = "NOT REAL"
+    w(run / "merged.json", merged)
+    assert failing(run_check(run)[1]) == ["merged.matches_leads"]

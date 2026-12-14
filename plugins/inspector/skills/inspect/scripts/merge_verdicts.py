@@ -15,7 +15,9 @@ leads is refused.
 
 Each lead gains `verdict` (REAL | REAL-LOW | NOT REAL | UNVERIFIABLE, or `unverified` when no
 verdict exists), `verified_by`, `false_claims`; the verifier's corrected labels replace the lead's
-(the originals stay under `original_category` / `original_reach`); the verifier's `unverifiable`
+(the originals stay under `original_category` / `original_reach`). `corrected` may set only `category`, `reach`,
+`reach_when`, `test_kind` (strings) and `query_run` (an object); any other key, and a `verdict` outside the four values,
+is exit 2, naming it; the verifier's `unverifiable`
 parts are appended to `not_verified`. A verdict's `probe_check` (what the verifier did with the reader's saved
 probe) is kept as `verifier_probe_check`. A lead with a saved probe (`probe_file`) whose REAL or REAL-LOW has no
 `probe_check.independent` (the verifier's own probe, a variation, or a code-path analysis citing path:line at the ref)
@@ -28,7 +30,8 @@ different verdicts for one `where` (identical duplicates are fine).
 
 When the leads file sits in a run folder with a plan (`<folder>/plan/expect.json`), every verdict file the plan names
 (`verifier_chunks`) must be among `--verdicts` and exist: otherwise exit 2, naming the missing ones, and nothing is
-written. In a live run (2026-11-16) the merge was run before the last verifier had finished and wrote a merged.json
+written. A plan that is there but can't be read, or isn't in plan.py's shape, is exit 2 too (with `--partial`, a
+warning that completeness is unknown). In a live run (2026-11-16) the merge was run before the last verifier had finished and wrote a merged.json
 with 7 leads `unverified` and no stop. `--partial` merges what exists on purpose. Leads with no plan beside them merge
 as before.
 
@@ -75,11 +78,26 @@ def load_array(path: str, what: str, repaired: list[str] | None = None) -> list:
 
 
 DICT_FIELDS = ("corrected", "probe_check")
+VERDICTS = ("REAL", "REAL-LOW", "NOT REAL", "UNVERIFIABLE")
+# What a verifier may correct (agents/verifier.md, Output): the labels, and the read-only run of a lead's query. Anything
+# else in `corrected` (the verdict, the lead's id or where, a provenance field the merge writes) is refused: it was copied
+# onto the merged lead after the verdict was set, so it could overwrite it (review of 2026-12-15, I1).
+CORRECTABLE = {"category": str, "reach": str, "reach_when": str, "test_kind": str, "query_run": dict}
+
+
+def verdict_value(v: object) -> str | None:
+    """The verdict as one of VERDICTS (case and spacing as verifiers write them), or None."""
+    if not isinstance(v, str):
+        return None
+    norm = " ".join(v.split()).upper()
+    return norm if norm in VERDICTS else None
 
 
 def check_verdicts(items: list, path: str) -> None:
     """Every verdict entry is an object with a `where`, and its object fields are objects: a malformed file is
-    refused with every problem named (exit 2), never a traceback (second 2026-11-14 inspection)."""
+    refused with every problem named (exit 2), never a traceback (second 2026-11-14 inspection). Its `verdict` is
+    one of VERDICTS, and its `corrected` names only CORRECTABLE keys, each of its type (an empty value is skipped,
+    as the merge skips it)."""
     bad = []
     for i, v in enumerate(items):
         if not isinstance(v, dict):
@@ -87,9 +105,20 @@ def check_verdicts(items: list, path: str) -> None:
             continue
         if not str(v.get("where") or "").strip():
             bad.append(f"[{i}]: no `where`")
+        if verdict_value(v.get("verdict")) is None:
+            bad.append(f"[{i}] {v.get('where')}: `verdict` must be one of {', '.join(VERDICTS)}, got {v.get('verdict')!r}")
         for k in DICT_FIELDS:
             if v.get(k) is not None and not isinstance(v[k], dict):
                 bad.append(f"[{i}] {v.get('where')}: `{k}` must be an object, got {type(v[k]).__name__}")
+        corrected = v.get("corrected")
+        for k, val in (corrected.items() if isinstance(corrected, dict) else ()):
+            if val in (None, ""):
+                continue
+            if k not in CORRECTABLE:
+                bad.append(f"[{i}] {v.get('where')}: `corrected` may not set `{k}` (it may set only {', '.join(CORRECTABLE)})")
+            elif not isinstance(val, CORRECTABLE[k]):
+                want = "an object" if CORRECTABLE[k] is dict else "a string"
+                bad.append(f"[{i}] {v.get('where')}: `corrected.{k}` must be {want}, got {type(val).__name__}")
     if bad:
         raise ValueError(f"verdicts {path}: " + "; ".join(bad))
 
@@ -136,21 +165,36 @@ def add_docs(merged: list[dict], answers: list[dict]) -> list[str]:
     return warn
 
 
+class PlanInvalid(ValueError):
+    """The run's plan exists but can't be read as plan.py writes it: the merge can't tell which verdicts are due."""
+
+
+def _safe_rel(name: object) -> bool:
+    return isinstance(name, str) and bool(name) and not os.path.isabs(name) and ".." not in name.replace("\\", "/").split("/")
+
+
 def planned_but_missing(leads_path: str, given: list[str]) -> list[str]:
-    """Verdict files the run's plan names that were not passed, or do not exist. Empty when there is no plan to read."""
+    """Verdict files the run's plan names that were not passed, or do not exist. Empty when there is no plan (a run
+    from before plans, a legacy run). A plan that exists but can't be read, or whose `verifier_chunks` isn't a list of
+    objects each naming a relative `verdicts` file in the run folder (plan.py's shape, which the release gate checks
+    too), raises PlanInvalid: it read as "no plan" before, which skipped the check (review of 2026-12-15, I3)."""
     run = os.path.dirname(os.path.abspath(leads_path))
-    try:
-        with open(os.path.join(run, "plan", "expect.json"), encoding="utf-8") as f:
-            chunks = json.load(f).get("verifier_chunks")
-    except (OSError, ValueError, AttributeError):
+    path = os.path.join(run, "plan", "expect.json")
+    if not os.path.lexists(path):
         return []
+    try:
+        with open(path, encoding="utf-8-sig") as f:
+            plan = json.load(f)
+    except (OSError, ValueError) as e:
+        raise PlanInvalid(f"plan/expect.json: unreadable or invalid JSON ({e})") from e
+    chunks = plan.get("verifier_chunks") if isinstance(plan, dict) else None
+    if not isinstance(chunks, list):
+        raise PlanInvalid("plan/expect.json: needs an object with a `verifier_chunks` list")
+    bad = [i for i, c in enumerate(chunks) if not (isinstance(c, dict) and _safe_rel(c.get("verdicts")))]
+    if bad:
+        raise PlanInvalid(f"plan/expect.json: verifier_chunks {bad} need a relative `verdicts` file inside the run folder")
     have = {os.path.realpath(p) for p in given if os.path.isfile(p)}
-    out = []
-    for c in chunks if isinstance(chunks, list) else []:
-        name = c.get("verdicts") if isinstance(c, dict) else None
-        if isinstance(name, str) and name and os.path.realpath(os.path.join(run, name)) not in have:
-            out.append(name)
-    return out
+    return [c["verdicts"] for c in chunks if os.path.realpath(os.path.join(run, c["verdicts"])) not in have]
 
 
 def as_list(v: object) -> list:
@@ -210,7 +254,7 @@ def merge(leads: list[dict], verdicts: list[dict], probe_only: list[str] | None 
             m["verdict"] = "unverified"
             out.append(m)
             continue
-        m["verdict"] = str(v.get("verdict") or "unverified")
+        m["verdict"] = verdict_value(v.get("verdict")) or "unverified"
         m["verified_by"] = "verifier"
         m["false_claims"] = as_list(v.get("false_claims"))
         if v.get("evidence"):
@@ -241,7 +285,7 @@ def merge(leads: list[dict], verdicts: list[dict], probe_only: list[str] | None 
             if norm.get("reach_when") and not str(corrected.get("reach_when") or "").strip() and "reach_as_written" in norm:
                 corrected["reach_when"] = norm["reach_when"]
         for k, val in corrected.items():
-            if val in (None, ""):
+            if val in (None, "") or k not in CORRECTABLE:
                 continue
             if k in ("category", "reach") and m.get(k) != val:
                 m.setdefault(f"original_{k}", m.get(k))
@@ -280,7 +324,15 @@ def main(argv: list[str] | None = None) -> int:
         leadsio.validate_leads(leads, "leads")
         if leads and not a.verdicts:
             raise ValueError("--verdicts is required when leads.json has leads")
-        missing = planned_but_missing(a.leads, a.verdicts)
+        try:
+            missing = planned_but_missing(a.leads, a.verdicts)
+        except PlanInvalid as e:
+            if not a.partial:
+                raise ValueError(f"{e}. Nothing was written: the plan names the verdict files to merge, so the merge can't "
+                                 "tell which are due. Plan again (plan.py --phase verify), or pass --partial to merge "
+                                 "what is given with completeness unknown") from e
+            print(f"merge_verdicts: warning: --partial: {e}; completeness unknown", file=sys.stderr)
+            missing = []
         if missing and not a.partial:
             raise ValueError(f"the run's plan names {len(missing)} verdict file(s) that are missing or not among --verdicts: "
                              f"{', '.join(missing)}. A verifier has not finished (plan.py --status says which), or a file "
