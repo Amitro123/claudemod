@@ -1388,7 +1388,9 @@ async function onApprover($: EngineInterface, rid: string, answer: string, why: 
     ? `${open.length} blocker or major finding${open.length === 1 ? ' is' : 's are'} still open from the last review round, on ${[...new Set(open.map(({ finding: f }) => fileOfWhere(f.where)).filter(Boolean))].map(shownPath).join(', ') || 'no named file'}; each is listed in the run's record (open findings).`
     : ''
   const decision = unverified || failingTests || pathFloor || open.length ? 'ESCALATE' : parsed.decision
-  const approverSaid = parsed.reason ? ` (${parsed.reason})` : ''
+  // With findings open, the approver's own REASON stays out of what is posted on the issue: an APPROVE over them
+  // usually explains itself by quoting them. It is kept in the run's record (factory review of #285, F1 and F3).
+  const approverSaid = parsed.reason && !open.length ? ` (${parsed.reason})` : ''
   const plain = unverified
     ? `The approver would approve${approverSaid}, but no check ran, so nothing was verified by running it. Approve the PR anyway if the reviews are enough, or set the checks option.${pathFloor ? ` ${pathSentence}` : ''}`
     : failingTests
@@ -1402,7 +1404,7 @@ async function onApprover($: EngineInterface, rid: string, answer: string, why: 
       ? `${plain} ${openSentence}`
       : `The approver would approve${approverSaid}, but ${openSentence} Approve the PR anyway with them listed as not fixed, or send it back with /factory rework.`
   if (pathFloor) await record($, rid, 'path rules', pathRecord)
-  if (open.length) await record($, rid, 'open findings', ['The approver said APPROVE; the factory held it for these findings of the last review round:', ...open.map(({ role, finding: f }) => `[${f.severity}] ${role}: ${f.where} ${f.text}`)].join('\n'))
+  if (open.length) await record($, rid, 'open findings', [`The approver said APPROVE${parsed.reason ? ` (${parsed.reason})` : ''}; the factory held it for these findings of the last review round:`, ...open.map(({ role, finding: f }) => `[${f.severity}] ${role}: ${f.where} ${f.text}`)].join('\n'))
   if (decision === 'ESCALATE') return escalate($, rid, open.length ? { on: 'escalate', by: 'open-findings' } : { on: 'escalate' }, reason)
   // The approver is an agent: the PR, outward-facing, waits for the person unless autoPr is on.
   if (autoPr) return finish($, rid, reason, true)

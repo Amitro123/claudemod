@@ -313,7 +313,8 @@ class Leads:
     `L<position>` (1-based), as the plugin's merge numbers them; the gate keeps its own copy of that rule. A row names
     a lead by its `id` when it has one, else by its exact `where`, else by its `where` without a ` [lead N]` suffix,
     each only when exactly one lead has it. Rows of a legacy run whose suffixed `where` fits several leads stay
-    ambiguous: never guessed, checked by count only."""
+    ambiguous: never guessed, checked by count only. In a run whose leads all have ids, a merged row must carry its
+    lead's id."""
 
     def __init__(self, r: Run, leads: list):
         self.r = r
@@ -322,6 +323,8 @@ class Leads:
         self.by_id = {i: k for k, i in enumerate(self.ids)}
         self.exact: dict[str, list[int]] = {}
         self.bare: dict[str, list[int]] = {}
+        # Every lead numbered by a merge: a row without an id is no legacy row to count, it lost its id.
+        self.numbered = bool(self.leads) and all(self.own_id(x) for x in self.leads)
         for k, x in enumerate(self.leads):
             self.exact.setdefault(r.where(x), []).append(k)
             self.bare.setdefault(self.base(x), []).append(k)
@@ -348,6 +351,8 @@ class Leads:
             if self.base(x) != self.base(self.leads[k]) and other and k not in other:
                 return "unknown", None, f"id {i} names the lead at {self.r.where(self.leads[k])}, its where {self.r.where(x)} another lead"
             return "ok", k, ""
+        if strict and self.numbered:
+            return "unknown", None, f"{self.r.where(x)} has no id, and every lead has one (merge_verdicts.py copies it)"
         for table, key in ((self.exact, self.r.where(x)), (self.bare, self.base(x))):
             at = table.get(key, [])
             if len(at) == 1:

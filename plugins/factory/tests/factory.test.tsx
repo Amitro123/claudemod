@@ -447,9 +447,12 @@ describe('a run from the feature to the PR', () => {
       if (phase === 'needs-human') {
         expect(r.phase).toBe('needs-human')
         expect(r.blocked).toEqual({ on: 'escalate', by: 'open-findings' })
-        expect(r.note).toContain("The approver would approve (good enough), but 1 blocker or major finding is still open from the last review round, on `src/mw.ts`; each is listed in the run's record")
-        // The note is posted on the run's issue: the finding's words stay in the record (factory review of fa12ae6, F2).
+        expect(r.note).toContain("The approver would approve, but 1 blocker or major finding is still open from the last review round, on `src/mw.ts`; each is listed in the run's record")
+        // The note is posted on the run's issue: the finding's words, and the approver's REASON, stay in the record
+        // (factory review of fa12ae6, F2; of #285, F1 and F3).
         expect(r.note).not.toContain(said)
+        expect(r.note).not.toContain('good enough')
+        expect(Object.entries(w.written).some(([k, v]) => /open-findings/.test(k) && v.includes('The approver said APPROVE (good enough)'))).toBe(true)
         // autoPr is on: no PR is asked for.
         expect(pushed).toBe(false)
         expect(Object.entries(w.written).some(([k, v]) => k.includes('.record/') && /open-findings/.test(k) && v.includes(said))).toBe(true)
@@ -459,6 +462,22 @@ describe('a run from the feature to the PR', () => {
       }
     })
   }
+
+  // Factory review of #285, F1/F3: an approver that explains its APPROVE by quoting the open finding.
+  test('F1: an APPROVE whose REASON quotes the open finding: the quote stays out of the note posted on the issue', { options: { skeptic: 'off' } } as never, async ($: Engine, on: On) => {
+    const w = engine(on)
+    await toReviews($)
+    await answer($, 'a3', PASS)
+    await answer($, 'a4', CHANGES)
+    await answer($, 'a5', 'fixed')
+    await answer($, 'a6', PASS)
+    await answer($, 'a7', CHANGES)
+    await answer($, last(w).id, 'DECISION: APPROVE\nREASON: Retry-After in ms at src/mw.ts:12 is acceptable')
+    const r = runOf(w)
+    expect(r.blocked).toEqual({ on: 'escalate', by: 'open-findings' })
+    expect(r.note).not.toMatch(/Retry-After|acceptable/)
+    expect(Object.entries(w.written).some(([k, v]) => /open-findings/.test(k) && v.includes('REASON') === false && v.includes('Retry-After in ms at src/mw.ts:12 is acceptable'))).toBe(true)
+  })
 
   test('F1: the person approves it anyway: the PR says so, with the open finding first under "Not fixed"', { options: { skeptic: 'off' } } as never, async ($: Engine, on: On) => {
     const w = engine(on)
@@ -718,6 +737,10 @@ describe('a run from the feature to the PR', () => {
     await toReviews($)
     expect(w.ran).toContain('git reset -q -- .env')
     expect(w.ran.indexOf('git commit -m factory: Rate limiter')).toBeGreaterThan(w.ran.indexOf('git reset -q -- .env'))
+    // Listed, as the title says (factory review of #285, F4).
+    const pane = await $.ui.mount({ ...PANE, surface: 'terminal' } as never)
+    expect(await texts(pane)).toMatch(/Left out of the commits: [^\n]*(^|[ ,])\.env/m)
+    await pane.unmount()
   })
 
   test('a credential the builder committed itself stops the run before the checks', async ($, on) => {

@@ -1,7 +1,7 @@
 - Fixed: at the round limit the approver runs with the last round's blocker and major findings still open, and its
   APPROVE over them was taken as it stood: the run went to ready, or straight to the PR with `autoPr` on. The factory
   now holds such an APPROVE for the person, with the count and the files (the findings' words stay in the run's
-  record, `open-findings`: the reason is posted on the run's issue).
+  record, `open-findings`, with the approver's own reason: the reason is posted on the run's issue).
   Approving it anyway is still the person's to do, and the PR says it was approved over findings the factory held.
 - Fixed: the never-commit checks (a `.env`, a key outside the test folders, installed dependencies) looked at added
   files only. A change to such a file the base already tracks went into the factory's commit, and one the builder

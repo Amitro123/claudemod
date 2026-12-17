@@ -495,6 +495,9 @@ ID_ROWS = [
     ("an id whose where is another lead's", lambda L, by: [{**L[0], "verdict": "REAL"}, {**L[1], "verdict": "NOT REAL"}, {**L[2], "where": "x.py:5", "verdict": "REAL"}], None, "merged.matches_leads"),
     # Factory review of fa12ae6 (security, code F6): a row that keeps its id but names a place no lead has.
     ("an id whose where is no lead's", lambda L, by: [{**L[0], "where": "elsewhere.py:9", "verdict": "REAL"}, {**L[1], "verdict": "NOT REAL"}, {**L[2], "verdict": "REAL"}], None, "merged.matches_leads"),
+    # Factory review of #285, F2: ids taken off two rows at a shared where, verdicts swapped: no longer "ambiguous".
+    ("ids removed at a shared where, verdicts swapped", lambda L, by: [{**{k: v for k, v in L[0].items() if k != "id"}, "verdict": "NOT REAL"}, {**{k: v for k, v in L[1].items() if k != "id"}, "verdict": "REAL"}, {**L[2], "verdict": "REAL"}], None, "merged.matches_leads"),
+    ("an id removed from a row at a where of its own", lambda L, by: [{**L[0], "verdict": "REAL"}, {**L[1], "verdict": "NOT REAL"}, {**{k: v for k, v in L[2].items() if k != "id"}, "verdict": "REAL"}], None, "merged.matches_leads"),
     # Control: a verdict may name its lead by id with another where (merge_verdicts.py accepts it).
     ("valid: a verdict by id with a where no lead has", None, [{"id": "L1", "where": "x.py:5-6", "verdict": "REAL"}, {"id": "L2", "where": "x.py:5", "verdict": "NOT REAL"}, {"id": "L3", "where": "y.py:1", "verdict": "REAL"}], None),
     ("a verdict naming an unknown id at a valid where", None, [{"id": "L1", "where": "x.py:5", "verdict": "REAL"}, {"id": "L2", "where": "x.py:5", "verdict": "NOT REAL"}, {"id": "L3", "where": "y.py:1", "verdict": "REAL"}, {"id": "L7", "where": "x.py:5", "verdict": "REAL"}], "verdicts.no_orphans"),
