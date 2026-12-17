@@ -6,7 +6,7 @@
 //   branch with its PR. Later runs' intake, spec-writer and reviewers read it back, quoted as data.
 
 import type { Finding, Run } from '../types'
-import { notCheckedItems, openMajors, titleOf } from './flow'
+import { markerRe, notCheckedItems, openMajors, titleOf } from './flow'
 
 export const LEFTOVERS_FILE = 'docs/factory/open-findings.md'
 const FIELD_CAP = 400
@@ -120,7 +120,7 @@ export const LEFTOVERS_ASK_REVIEW = 'These are on files this change touches: say
 
 // The places a reviewer says the change fixed, from its FIXED EARLIER: lines (cleaned as the file writes them).
 export function parseFixedEarlier(answer: string): string[] {
-  const places = [...answer.matchAll(/^[\s*_>-]*FIXED EARLIER\**:\**\s*(.+)$/gim)]
+  const places = [...answer.matchAll(markerRe('FIXED EARLIER', 'gim'))]
     .map(m => oneLine(m[1]!.trim().replace(/^[`'"]+|[`'"]+$/g, '')))
     .filter(p => p && !/^(none\.?|<.*>)$/i.test(p))
   return [...new Set(places)]

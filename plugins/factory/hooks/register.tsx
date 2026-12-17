@@ -96,6 +96,7 @@ import {
   resumePrompt,
   openMajors,
   stalledRound,
+  missingMarkers,
 } from './flow'
 import { carriedBlock, carriedOf, LEFTOVERS_ASK_PLAN, LEFTOVERS_ASK_REVIEW, LEFTOVERS_FILE, leftoversBlock, leftoversDoc, leftoversOf, onChanged, parseFixedEarlier, withoutFixed } from './leftovers'
 import { KAIZEN_FILE, kaizenBlock, parseProcess, processLine, trimKaizen } from './kaizen'
@@ -1218,7 +1219,7 @@ async function spawnReviewers($: EngineInterface, rid: string, r: Run) {
 
 async function onReview($: EngineInterface, rid: string, role: Reviewer, agentId: string, answer: string, why: string) {
   const verdict = !why ? parseVerdict(answer) : { state: 'fail' as const, findings: [{ severity: 'major' as const, where: '-', text: `The reviewer stopped: ${why}.` }] }
-  const missed = why ? [] : [...(!/VERDICT:/i.test(answer) ? ['VERDICT'] : []), ...(!('understood' in verdict && verdict.understood) ? ['UNDERSTOOD'] : []), ...(!('notChecked' in verdict && verdict.notChecked) ? ['NOT CHECKED'] : [])]
+  const missed = why ? [] : missingMarkers(answer)
   const r = await patch($, rid, cur => {
     const next = { ...cur, reviews: cur.reviews.map(x => (x.agentId === agentId ? { ...x, state: verdict.state, findings: verdict.findings, understood: 'understood' in verdict ? verdict.understood : undefined, notChecked: 'notChecked' in verdict ? verdict.notChecked : undefined, fixedEarlier: why ? undefined : parseFixedEarlier(answer) } : x)) }
     return missed.length ? bump(next, s => ({ ...s, formatMisses: [...s.formatMisses, `${role} review (round ${cur.round}): no ${missed.join(', ')}`].slice(-12) })) : next
