@@ -333,13 +333,17 @@ class Leads:
     def base(self, x: dict) -> str:
         return LEAD_SUFFIX.sub("", self.r.where(x))
 
-    def resolve(self, x: dict) -> tuple[str, int | None, str]:
-        """("ok", lead, "") | ("ambiguous", None, base where) | ("unknown", None, why)."""
+    def resolve(self, x: dict, strict: bool = False) -> tuple[str, int | None, str]:
+        """("ok", lead, "") | ("ambiguous", None, base where) | ("unknown", None, why). `strict` (a merged row, which the
+        merge copies from its lead): a row with an `id` must keep that lead's `where`. A verdict may name its lead by `id`
+        with another `where`, as merge_verdicts.py accepts, unless that `where` is another lead's."""
         i = self.own_id(x)
         if i:
             if i not in self.by_id:
                 return "unknown", None, f"id {i} names no lead"
             k = self.by_id[i]
+            if strict and self.base(x) != self.base(self.leads[k]):
+                return "unknown", None, f"id {i} names the lead at {self.r.where(self.leads[k])}, but the row's where is {self.r.where(x)}"
             other = self.exact.get(self.r.where(x)) or self.bare.get(self.base(x)) or []
             if self.base(x) != self.base(self.leads[k]) and other and k not in other:
                 return "unknown", None, f"id {i} names the lead at {self.r.where(self.leads[k])}, its where {self.r.where(x)} another lead"
@@ -443,7 +447,7 @@ def _merged(r: Run):
     for x in merged:
         if not isinstance(x, dict):
             continue
-        how, k, why = L.resolve(x)
+        how, k, why = L.resolve(x, strict=True)
         if how == "unknown":
             extra.append(why)
             continue

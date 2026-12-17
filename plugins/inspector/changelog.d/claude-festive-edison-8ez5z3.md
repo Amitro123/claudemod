@@ -9,6 +9,6 @@
 - Fixed: the release gate (`evals/gate/check_run.py`) compared merged leads with leads by count per `where`, and took
   one verdict per `where`. Two leads at one `where` could swap verdicts, a lead could repeat in place of another, and a
   NOT REAL of one could excuse dropping the other. `merged.matches_leads` now binds each merged row and each verdict to
-  its lead by `id` (else by `where`), and checks its verdict against that lead's own, the verdict values, and that no
+  its lead by `id` (else by `where`; a merged row must keep its lead's `where`), and checks its verdict against that lead's own, the verdict values, and that no
   lead repeats; `verdicts.no_orphans` refuses an unknown `id` and two different verdicts for one lead. Rows of a run
   without ids whose `where` fits several leads are never guessed: they are checked by count, as before.

@@ -1382,7 +1382,9 @@ async function onApprover($: EngineInterface, rid: string, answer: string, why: 
   // this holds it whatever the approver said. The person can still approve it anyway, recorded as theirs.
   const open = parsed.decision === 'APPROVE' && r0 !== null ? openMajors(r0) : []
   const openSentence = open.length
-    ? `${open.length} blocker or major finding${open.length === 1 ? ' is' : 's are'} still open from the last review round: ${open.slice(0, 5).map(({ role, finding: f }) => `[${f.severity}] ${role}: ${f.where} ${f.text}`).join('; ')}${open.length > 5 ? `; and ${open.length - 5} more` : ''}.`
+    // Counts and files only, as the stall says it: this reason is posted on the run's issue, which may be public, and
+    // an unfixed finding's words stay in the run's record (factory review of fa12ae6, F2).
+    ? `${open.length} blocker or major finding${open.length === 1 ? ' is' : 's are'} still open from the last review round, on ${[...new Set(open.map(({ finding: f }) => fileOfWhere(f.where)).filter(Boolean))].map(shownPath).join(', ') || 'no named file'}; each is listed in the run's record (open findings).`
     : ''
   const decision = unverified || failingTests || pathFloor || open.length ? 'ESCALATE' : parsed.decision
   const approverSaid = parsed.reason ? ` (${parsed.reason})` : ''
@@ -1617,18 +1619,29 @@ async function syncWithBase($: EngineInterface, rid: string, r: Run): Promise<bo
   const target = syncTarget(r.baseRef)
   if (!target || forbidsPush(r.feature)) return true
   const remote = target.ref
-  // No such remote (a repository with no origin): nothing to sync with, and the record says so rather than the run
-  // reading as synced. A remote that is there but can't be fetched, or has no such branch, stops the run: the PR
-  // would otherwise go out tested on a base that may be old (review of 2026-12-15, F3).
-  if ((await git($, ['remote', 'get-url', target.remote], r.worktree)).exitCode !== 0) {
-    await record($, rid, 'sync with the base', `No remote ${target.remote}: the branch was not synced with ${remote}. The checks ran on the run's own base.`)
+  // No such remote (a repository with no origin), or a remote that answers without the branch (a base never pushed,
+  // or a commit named with /factory base): nothing to sync with, and the record says so rather than the run reading
+  // as synced. A remote that can't be reached stops the run: the PR would otherwise go out tested on a base that may
+  // be old (review of 2026-12-15, F3). `ls-remote --exit-code` exits 2 only when it reached the remote and found no
+  // such ref (factory review of fa12ae6, F3).
+  const unsynced = async (why: string) => {
+    await record($, rid, 'sync with the base', `${why}: the branch was not synced with ${remote}. The checks ran on the run's own base.`)
     return true
+  }
+  if ((await git($, ['remote', 'get-url', target.remote], r.worktree)).exitCode !== 0) return unsynced(`No remote ${target.remote}`)
+  const listed = await git($, ['ls-remote', '--exit-code', '--heads', target.remote, `refs/heads/${target.branch}`], r.worktree)
+  if (listed.exitCode === 2) return unsynced(`${target.remote} has no branch ${target.branch}`)
+  if (listed.exitCode !== 0) {
+    const err = tailOf(`${listed.stdout}\n${listed.stderr}`, 2) || `exit code ${listed.exitCode}`
+    await record($, rid, 'sync with the base', `git ls-remote ${target.remote} failed:\n${err}`)
+    await block($, rid, { on: 'merge' }, `The factory could not reach ${target.remote} to sync the branch with ${remote} before the PR: ${err}. Retry once ${target.remote} can be reached, or /factory stop.`)
+    return false
   }
   const fetched = await git($, fetchBaseArgs(target), r.worktree)
   if (fetched.exitCode !== 0) {
     const err = tailOf(`${fetched.stdout}\n${fetched.stderr}`, 2) || `exit code ${fetched.exitCode}`
     await record($, rid, 'sync with the base', `git ${fetchBaseArgs(target).join(' ')} failed:\n${err}`)
-    await block($, rid, { on: 'merge' }, `The factory could not fetch ${remote} to sync the branch with it before the PR: ${err}. Retry once ${target.remote} can be reached, or /factory stop.`)
+    await block($, rid, { on: 'merge' }, `The factory could not fetch ${remote} to sync the branch with it before the PR: ${err}. Retry, or /factory stop.`)
     return false
   }
   const there = await git($, ['rev-parse', '--verify', '--quiet', `${remote}^{commit}`], r.worktree)

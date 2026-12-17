@@ -447,8 +447,9 @@ describe('a run from the feature to the PR', () => {
       if (phase === 'needs-human') {
         expect(r.phase).toBe('needs-human')
         expect(r.blocked).toEqual({ on: 'escalate', by: 'open-findings' })
-        expect(r.note).toContain('The approver would approve (good enough), but 1 blocker or major finding is still open from the last review round')
-        expect(r.note).toContain(said)
+        expect(r.note).toContain("The approver would approve (good enough), but 1 blocker or major finding is still open from the last review round, on `src/mw.ts`; each is listed in the run's record")
+        // The note is posted on the run's issue: the finding's words stay in the record (factory review of fa12ae6, F2).
+        expect(r.note).not.toContain(said)
         // autoPr is on: no PR is asked for.
         expect(pushed).toBe(false)
         expect(Object.entries(w.written).some(([k, v]) => k.includes('.record/') && /open-findings/.test(k) && v.includes(said))).toBe(true)
@@ -3971,8 +3972,11 @@ describe('the gate before the PR, protected paths and cost (intake on)', () => {
 
   // Review of 2026-12-15, F3: the fetch's result was ignored, and a base it couldn't read was taken as synced.
   const SYNC: Array<[string, Record<string, { exitCode: number; stdout: string; stderr: string }>, RegExp | null]> = [
-    ['the fetch fails (offline): the run stops, no PR', { 'git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main': { exitCode: 128, stdout: '', stderr: "fatal: unable to access 'https://example.invalid/': Could not resolve host" } }, /could not fetch origin\/main[^\n]*Could not resolve host/],
-    ['the remote has no such branch: the fetch fails, the run stops', { 'git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main': { exitCode: 128, stdout: '', stderr: "fatal: couldn't find remote ref refs/heads/main" } }, /could not fetch origin\/main[^\n]*couldn't find remote ref/],
+    ['the remote can\'t be reached (offline): the run stops, no PR', { 'git ls-remote --exit-code --heads origin refs/heads/main': { exitCode: 128, stdout: '', stderr: "fatal: unable to access 'https://example.invalid/': Could not resolve host" } }, /could not reach origin[^\n]*Could not resolve host/],
+    ['the fetch fails after the remote answered: the run stops, no PR', { 'git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main': { exitCode: 128, stdout: '', stderr: 'fatal: the remote end hung up unexpectedly' } }, /could not fetch origin\/main[^\n]*hung up/],
+    // Factory review of fa12ae6, F3: a base the remote doesn't have (never pushed, or a commit) can't be synced with,
+    // and a Retry would never help: on to the PR, said in the record.
+    ['the remote has no such branch: on to the PR, not synced', { 'git ls-remote --exit-code --heads origin refs/heads/main': { exitCode: 2, stdout: '', stderr: '' } }, null],
     ['fetched, but the ref reads as no commit: the run stops', { 'git rev-parse --verify --quiet origin/main^{commit}': { exitCode: 1, stdout: '', stderr: '' } }, /Fetched origin\/main, but git can't read it as a commit/],
     // Controls: no origin at all goes on, said in the record; a base already in the branch goes on with no checks again.
     ['no remote named origin: on to the PR, not synced', { 'git remote get-url origin': { exitCode: 2, stdout: '', stderr: "error: No such remote 'origin'" } }, null],
@@ -3996,9 +4000,10 @@ describe('the gate before the PR, protected paths and cost (intake on)', () => {
       } else {
         expect(w.sent.at(-1)).toMatch(/Push branch/)
       }
-      if (why.startsWith('no remote')) {
+      if (why.startsWith('no remote') || why.startsWith('the remote has no such branch')) {
         expect(w.ran.some(c => c.startsWith('git fetch'))).toBe(false)
-        expect(Object.entries(w.written).some(([k, v]) => /sync-with-the-base/.test(k) && v.includes('No remote origin'))).toBe(true)
+        const said = why.startsWith('no remote') ? 'No remote origin' : 'origin has no branch main'
+        expect(Object.entries(w.written).some(([k, v]) => /sync-with-the-base/.test(k) && v.includes(said) && v.includes('not synced'))).toBe(true)
       }
     })
   }

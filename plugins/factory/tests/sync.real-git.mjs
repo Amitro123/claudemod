@@ -112,3 +112,21 @@ test('no remote of that name: get-url fails, which the factory reads as nothing 
   assert.notEqual(s.run(s.clone, 'remote', 'get-url', 'upstream').exitCode, 0)
   assert.equal(s.run(s.clone, 'remote', 'get-url', 'origin').exitCode, 0)
 })
+
+// Factory review of fa12ae6, F3: before the fetch, ls-remote tells a branch the remote doesn't have (exit 2: nothing to
+// sync with, the run goes on unsynced) from a remote that can't be reached (another code: the run stops).
+const listed = (s, remote, branch) => s.run(s.clone, 'ls-remote', '--exit-code', '--heads', remote, `refs/heads/${branch}`).exitCode
+
+test('ls-remote: a branch the remote has exits 0, one it lacks exits 2, a remote it can\'t reach neither', t => {
+  const s = setup(t, ['main', 'release/1.2'])
+  assert.equal(listed(s, 'upstream', 'main'), 0)
+  assert.equal(listed(s, 'upstream', 'release/1.2'), 0)
+  assert.equal(listed(s, 'upstream', 'never-pushed'), 2)
+  // A commit named as the base is no branch on the remote.
+  assert.equal(listed(s, 'origin', s.tips.origin.main), 2)
+  // `refs/heads/<b>` matches that branch only, not one ending in the same name.
+  assert.equal(listed(s, 'upstream', '1.2'), 2)
+  s.git(s.clone, 'remote', 'set-url', 'upstream', join(s.dir, 'missing.git'))
+  const code = listed(s, 'upstream', 'main')
+  assert.ok(code !== 0 && code !== 2, `exit ${code}`)
+})
