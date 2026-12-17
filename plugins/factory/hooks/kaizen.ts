@@ -5,7 +5,7 @@
 // later runs' intake and spec-writer prompts. Pure functions.
 
 import type { Run } from '../types'
-import { isNone, PROCESS_ASK, titleOf } from './flow'
+import { isNone, markerRe, PROCESS_ASK, titleOf } from './flow'
 
 export { PROCESS_ASK }
 
@@ -42,9 +42,9 @@ const lastOf = (answer: string, key: RegExp) =>
   [...answer.matchAll(key)].map(m => oneLine(m[1]!.replace(/^\*+|\*+$/g, ''))).filter(usable).at(-1)
 
 export function parseProcess(answer: string): ProcessNote | undefined {
-  const text = lastOf(answer, /^[\s*_>-]*PROCESS\**:\**\s*(.+)$/gim)
+  const text = lastOf(answer, markerRe('PROCESS', 'gim'))
   if (!text) return undefined
-  return { text, why: lastOf(answer, /^[\s*_>-]*PROCESS WHY\**:\**\s*(.+)$/gim) ?? '' }
+  return { text, why: lastOf(answer, markerRe('PROCESS WHY', 'gim')) ?? '' }
 }
 
 export function processLine(run: Run, role: ProcessRole, note: ProcessNote, at: string): string {

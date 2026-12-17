@@ -106,7 +106,7 @@ export function parseTasks(answer: string): SpecTask[] {
 
 // The spec-writer's size line:  SIZE: small | medium | large.  None (or another word): null.
 export function parseSize(answer: string): Size | null {
-  const m = /^\s*SIZE:\s*(small|medium|large)\b/im.exec(answer)
+  const m = [...answer.matchAll(markerRe('SIZE', 'gim'))].map(x => /^\**\s*(small|medium|large)\b/i.exec(x[1]!)).find(Boolean)
   return m ? (m[1]!.toLowerCase() as Size) : null
 }
 
@@ -171,9 +171,28 @@ const FINDING = /^\s*(?:[-*•]|\d+[.)])?\s*\**\[(blocker|critical|major|high|mi
 const SEVERITY: Record<string, Severity> = { blocker: 'blocker', critical: 'blocker', major: 'major', high: 'major', minor: 'minor', medium: 'minor', low: 'minor' }
 export const isNone = (t: string) => /^(none|nothing|n\/a|-)?\.?$/i.test(t.trim())
 
+// A closing marker line (`KEY: value`) in the forms a model writes: a list dash, a quote, a Markdown heading (`## KEY:`),
+// bold around the key or the colon (`**KEY**:`, `**KEY:**`). One lead for every marker (inspector 2026-12-13, L1: #283
+// widened only the findings heading, and the others kept the old one). Group 1 is the value: the rest of the line, or
+// the next line when the key's own line is empty and the next one is not a marker itself (the old parsers read it;
+// review of #284 F2). It keeps a carriage return, which callers trim (F3). The lead stays on its line, so many lines
+// of lead characters only are read in linear time (F1).
+export const markerRe = (key: string, flags = 'i') =>
+  new RegExp(`^[ \\t*_>#-]*(?:${key})\\**:\\**[ \\t]*(?:\\r?\\n(?![ \\t*_>#-]*[A-Z][A-Z ]*\\**:)[ \\t]*)?([^\\n]*)$`, flags)
+
+// The markers a reviewer's prompt asks for that its answer lacks, for the run's stats. VERDICT is missing exactly when
+// parseVerdict finds no verdict line (review of #284 F4: a word `VERDICT:` in prose counted as one).
+export function missingMarkers(answer: string): string[] {
+  return [
+    ...(!marker(answer, 'VERDICT', 'PASS|CHANGES', 'CHANGES').value ? ['VERDICT'] : []),
+    ...(!parseUnderstood(answer) ? ['UNDERSTOOD'] : []),
+    ...(!parseNotChecked(answer) ? ['NOT CHECKED'] : []),
+  ]
+}
+
 // The reviewer's own words for what the change must do: its UNDERSTOOD line, the last one.
 export function parseUnderstood(answer: string): string | undefined {
-  const all = [...answer.matchAll(/^[\s*_>-]*UNDERSTOOD:\**\s*(.+)$/gim)].map(m => m[1]!.trim()).filter(t => t && !isNone(t) && !/^<.*>$/.test(t))
+  const all = [...answer.matchAll(markerRe('UNDERSTOOD', 'gim'))].map(m => m[1]!.trim()).filter(t => t && !isNone(t) && !/^<.*>$/.test(t))
   return all.at(-1)?.slice(0, 400)
 }
 
@@ -181,10 +200,11 @@ export function parseUnderstood(answer: string): string | undefined {
 // undefined (an older format, or a reviewer that skipped it); "NOT CHECKED: none": [].
 export function parseNotChecked(answer: string): string[] | undefined {
   const lines = answer.split('\n')
-  const at = lines.map(l => /^[\s*_>-]*NOT CHECKED:\**\s*(.*)$/i.exec(l)).reduce((n, m, i) => (m ? i : n), -1)
+  const re = markerRe('NOT CHECKED')
+  const at = lines.map(l => re.exec(l)).reduce((n, m, i) => (m ? i : n), -1)
   if (at < 0) return undefined
   const out: string[] = []
-  const first = /NOT CHECKED:\**\s*(.*)$/i.exec(lines[at]!)![1]!.trim()
+  const first = re.exec(lines[at]!)![1]!.trim()
   if (first && !isNone(first)) out.push(first)
   for (const raw of lines.slice(at + 1)) {
     if (!raw.trim()) {
@@ -292,7 +312,7 @@ export function parseVerdict(answer: string): { state: 'pass' | 'changes'; findi
 // The builder's own test run, from its closing TESTS: line (the last one). Failing: a count of failures
 // above zero, or, with no count, a word of failure that isn't "no failures". None given: undefined.
 export function parseBuilderTests(answer: string): { text: string; failing: boolean } | undefined {
-  const text = [...answer.matchAll(/^[\s*_>-]*TESTS:\**\s*(.+)$/gim)].map(m => m[1]!.trim()).filter(t => !/^<.*>$/.test(t)).at(-1)
+  const text = [...answer.matchAll(markerRe('TESTS', 'gim'))].map(m => m[1]!.trim()).filter(t => t && !/^<.*>$/.test(t)).at(-1)
   if (!text) return undefined
   const counts = [...text.matchAll(/(\d+)\s*(?:tests?\s+)?(?:failed|failing|failures?|fail)\b/gi)].map(m => Number(m[1]))
   // "all pass", "all green" say the run passed, whatever came before ("after the failures were fixed").
@@ -304,7 +324,7 @@ export function parseBuilderTests(answer: string): { text: string; failing: bool
 // The builder's closing summary, without its TESTS: line (that one is read on its own) and without the
 // PROCESS: / PROCESS WHY: marker (kept in .factory/kaizen.jsonl, not shown as the summary).
 export const summaryOf = (answer: string) =>
-  lastLines(answer.split('\n').filter(l => !/^[\s*_>-]*(TESTS|PROCESS|PROCESS WHY)\**:/i.test(l)).join('\n'), 2)
+  lastLines(answer.split('\n').filter(l => !markerRe('TESTS|PROCESS|PROCESS WHY').test(l)).join('\n'), 2)
 
 // The feature says not to push or not to open the PR: the factory hands the person the commands instead.
 // "do not", "don't" with a straight or a curly apostrophe, and the modal forms ("must not", "mustn't",
@@ -398,7 +418,7 @@ export function parseCannotFix(answer: string, sent: Check[], worktree = ''): { 
   const longestFirst = [...sent].sort((a, b) => b.cmd.length - a.cmd.length)
   for (const line of answer.split('\n')) {
     // [\s\S]: a carriage return inside the line is still the line (`.` stops at one).
-    const m = /^[\s*_>-]*CANNOT FIX:\**\s*([\s\S]*)$/i.exec(line)
+    const m = markerRe('CANNOT FIX').exec(line)
     if (!m) continue
     const rest = m[1]!
     for (const c of longestFirst) {
