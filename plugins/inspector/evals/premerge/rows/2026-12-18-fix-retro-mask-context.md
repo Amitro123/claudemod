@@ -1,0 +1,1 @@
+| 2026-12-18 | retro: mask contextual secrets as inspector does; board refuses more token shapes | not run: INCOMPLETE, 0 of 4 answered (HTTP 401, the decision model's key expired) | — (nothing was checked; the factory review (security, code, performance, skeptic) and the tests covered the change) |
