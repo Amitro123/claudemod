@@ -40,6 +40,7 @@ LEVELS = {"claimed": 0, "read": 1, "reproduced": 2}
 KEY_RE = re.compile(r"^[a-z0-9][a-z0-9_.:/-]{0,119}$")
 SECRET_RE = re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{30,}|\bgithub_pat_[A-Za-z0-9_]{40,}|\bglpat-[A-Za-z0-9_-]{20,}|"
                        r"\bxox[baprs]-[A-Za-z0-9-]{10,}|\bAKIA[0-9A-Z]{16}\b|\bsk-[A-Za-z0-9_-]{24,}|"
+                       r"(?<![A-Za-z0-9])(?:npm_[A-Za-z0-9]{30,}|AIza[0-9A-Za-z_-]{35}|(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{10,}|ASIA[0-9A-Z]{16})|"
                        r"\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}|"
                        r"\bBearer\s+[A-Za-z0-9._~+/=-]{16,}|-----BEGIN [A-Z ]*PRIVATE KEY-----|"
                        r"(?<![A-Za-z0-9])[a-z2-7]{52}(?![A-Za-z0-9])")

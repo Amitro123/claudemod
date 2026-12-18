@@ -63,6 +63,20 @@ FORMS = [
     ("bearer-after-json-tab", '{"h": "x\\tBearer ' + BODY + '"}', BODY),
     ("bearer-glued-underscore", "auth_Bearer " + BODY, BODY),
     ("x-api-key-after-json-newline", '{"h": "Accept: x\\nX-Api-Key: ' + BODY + '"}', BODY),
+    # 2026-12-18 probe (the brain-hud fix's sweep): inspector's contextual rules (decide.py mask_secrets), none of them in
+    # retro. Each fails on the code before this change.
+    ("env-assignment", "export DB_PASSWORD=" + PW + " && run", PW),                # an env name ending in a secret word
+    ("env-compound-key", "SECRET_KEY='" + PW + "' python app.py", PW),
+    ("url-userinfo", "psql postgres://admin:" + PW + "@db.internal/app", PW),    # a password in a connection URL
+    ("password-flag", "mytool --password " + PW + " run", PW),
+    ("password-flag-equals", "deploy --client-secret=" + PW, PW),
+    ("json-secret-key", '{"api_key": "' + PW + '"}', PW),
+    ("query-token", "curl 'https://x/api?token=" + PW + "&q=1'", PW),
+    ("npmrc-authtoken", "//registry.npmjs.org/:_authToken=" + PW, PW),
+    ("aws-configure-set", "aws configure set aws_secret_access_key " + PW, PW),
+    ("aws-assign", "aws_secret_access_key = " + PW, PW),
+    ("azure-account-key", "DefaultEndpointsProtocol=https;AccountName=a;AccountKey=" + B64 + "==;EndpointSuffix=x", B64),
+    ("azure-shared-access-key", "Endpoint=sb://x/;SharedAccessKeyName=root;SharedAccessKey=" + B64, B64),
 ]
 
 
@@ -70,6 +84,14 @@ FORMS = [
 def test_mask_hides_each_form(text, secret):
     assert secret not in T.mask(text)
 
+
+def test_json_secret_inside_a_json_string_is_hidden_once_encoded():
+    # `"{\"password\": \"x\"}"`: JSON text held in a JSON string, as mask() and mask_data() see it. Encoded a second
+    # time (json.dumps of the digest, then mask() on the text) it is not caught, in inspector's copy either
+    # (docs/open-items.d), so this row stays out of FORMS' both-formats test.
+    text = '"{\\"password\\": \\"' + PW + '\\"}"'
+    assert PW not in T.mask(text)
+    assert PW not in json.dumps(T.mask_data({"final": text}))
 
 def digest_dict(text: str) -> dict:
     return {"final": text, "notes": [text, {"k": text}]}
@@ -101,7 +123,14 @@ def test_trace_cli_markdown_and_json_hide_each_form(tmp_path, text, secret):
     "Authorization is required",
     "ghx_abc",
     "the gh command and ghost words",
-], ids=["sudo-u", "git-push-u", "authorization-prose", "ghx-prefix", "gh-in-prose"])
+    # controls for the contextual rules (2026-12-18): a name that isn't a secret, a flag with no value, a count
+    "PRIMARY_KEY=id SORT_KEY=createdAt",
+    "claude --max-tokens 100 --password-stdin",
+    "SharedAccessKeyName=RootManageSharedAccessKey;Endpoint=sb://x/",
+    "see https://example.com/docs?page=2",
+    '{"tokens": 12, "passwordless": true}',
+], ids=["sudo-u", "git-push-u", "authorization-prose", "ghx-prefix", "gh-in-prose",
+        "non-secret-key-names", "flags-without-value", "azure-key-name", "plain-query", "json-non-secret-keys"])
 def test_plain_text_is_unchanged(text):
     assert T.mask(text) == text
 
@@ -304,3 +333,21 @@ def test_argv_list_pairing_over_masks_a_colon_string_on_purpose():
     out = T.mask_data(["note", "-u", "Time: 10:30", "after"])
     assert out == ["note", "-u", "[token]", "after"]
     assert T.mask_data(["curl", "-u", "alice:" + PW]) == ["curl", "-u", "[token]"]
+
+
+# The contextual rules are copied from inspector (decide.py) verbatim; a fix there must reach retro too (2026-12-18).
+COPIED_FROM_INSPECTOR = ["URL_USERINFO_RE", "QUERY_SECRET_RE", "AWS_SET_RE", "AWS_ASSIGN_RE", "NPM_AUTH_RE",
+                         "X_API_KEY_RE", "PASSWORD_FLAG_RE", "JSON_SECRET_RE", "JSON_SECRET_ESC_RE", "AZURE_KEY_RE",
+                         "ENV_SECRET_RE", "TOKEN_RE", "BEARER_RE", "PRIVATE_KEY_RE", "ADO_PAT_RE"]
+INSPECTOR_DECIDE = ROOT.parent / "inspector" / "skills" / "inspect" / "scripts" / "decide.py"
+
+
+@pytest.mark.skipif(not INSPECTOR_DECIDE.is_file(), reason="inspector's decide.py is not beside this plugin")
+@pytest.mark.parametrize("name", COPIED_FROM_INSPECTOR)
+def test_contextual_rules_equal_inspectors(name):
+    spec = importlib.util.spec_from_file_location("_inspector_decide_for_retro", INSPECTOR_DECIDE)
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod
+    spec.loader.exec_module(mod)
+    ours, theirs = getattr(T, name), getattr(mod, name)
+    assert (ours.pattern, ours.flags) == (theirs.pattern, theirs.flags)
