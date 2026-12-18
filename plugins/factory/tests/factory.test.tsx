@@ -17,6 +17,7 @@ import { REVIEW_274 } from './support/review-274'
 import { parseBuilderTests as builderTestsOf, nextActionsOf, forbidsPush, missingMarkers, parseBuilderTests, parseNotChecked, parseUnderstood, summaryOf } from '../hooks/flow'
 import { cleanFeature, couldNotStart, detectChecks, detectSetup, leftOut, neverCommit, slugOf, untrackedOf, modelsFor, parseDecision, parseSize, parseSkills, progressNote, titleOf, parseTasks, parseVerdict, planPrompt, specPrompt, splitChecks } from '../hooks/flow'
 import { factoryArgs, goalPrompt, startLine, factoryPlanApprovedArgs, factoryPlanResultArgs, PLAN_APPROVED_FOR_FACTORY, planApprovedForFactory, PLAN_KEPT_FOR_FACTORY, planChangesForFactory } from '../hooks/texts'
+import { fetchBaseArgs, syncTarget } from '../hooks/sync'
 
 // These tests follow the run without the intake (intake off): its flow has tests of its own
 // (tests/intake.test.tsx). A test that names its options keeps them, with intake off unless it says.
@@ -128,11 +129,11 @@ function engine(on: On, { hold = '', goalRun = true, fails = 0, files = ['packag
     }
     if (cmd.startsWith('git diff --stat')) return ok(' src/mw.ts | 40 +++\n 1 file changed')
     if (cmd === 'git diff abc123 HEAD') return ok('diff --git a/src/mw.ts b/src/mw.ts\n+export const limit = 10\n')
-    // New files in the index (`stagedNew`, the builder's own git add), and new files committed since the base.
-    if (cmd === 'git diff --cached --no-renames --name-only --diff-filter=A -z') return ok(stagedNew.join('\0'))
+    // Files in the index, added or changed (`stagedNew`: the builder's own git add, or git add -u), and files committed since the base.
+    if (cmd === 'git diff --cached --no-renames --name-only --diff-filter=d -z') return outputs[cmd] ? ({ value: outputs[cmd] } as never) : ok(stagedNew.join('\0'))
     // The branch history's added files, commit by commit (`committedNew`, all in one commit, c1000…),
     // a scan that fails (`historyFails`), or what the scan prints, as given (`historyOut`).
-    if (cmd === 'git log --no-show-signature --no-renames --diff-merges=first-parent --diff-filter=A --name-only -z --format=%x00%H abc123..HEAD') {
+    if (cmd === 'git log --no-show-signature --no-renames --diff-merges=first-parent --diff-filter=d --name-only -z --format=%x00%H abc123..HEAD') {
       if (historyFails) return { value: { exitCode: 128, stdout: '', stderr: "fatal: bad revision 'abc123..HEAD'" } } as never
       if (historyOut !== null) return ok(historyOut)
       return ok(committedNew.length ? `\0${'c1'.padEnd(40, '0')}\0\n${committedNew.join('\0')}\0` : '')
@@ -154,6 +155,8 @@ function engine(on: On, { hold = '', goalRun = true, fails = 0, files = ['packag
     if (cmd === 'git rev-parse --verify --quiet origin/pr-106^{commit}') return ok('def456\n')
     // `remoteBase`: origin/<branch> moved on since the run started; `mergeFails`: merging it conflicts.
     if (remoteBase && cmd === `git rev-parse --verify --quiet origin/${branch}^{commit}`) return ok('fff111\n')
+    // Without `remoteBase`, origin/<branch> is where the run started: already in the branch.
+    if (branch && cmd === `git rev-parse --verify --quiet origin/${branch}^{commit}` && !outputs[cmd]) return ok('abc123\n')
     if (remoteBase && cmd === 'git merge-base --is-ancestor fff111 HEAD') return { value: { exitCode: 1, stdout: '', stderr: '' } } as never
     if (cmd === `git merge --no-edit origin/${branch}` && mergeFails) return { value: { exitCode: 1, stdout: 'CONFLICT (content): Merge conflict in src/mw.ts', stderr: '' } } as never
     if (cmd.startsWith('git rev-parse --verify')) return { value: { exitCode: 1, stdout: '', stderr: '' } } as never
@@ -413,6 +416,112 @@ describe('a run from the feature to the PR', () => {
     expect(last(w).prompt).toContain('Retry-After')
   })
 
+  // Review of 2026-12-15, F1: at the round limit the approver runs with the last round's majors open, and its
+  // prompt says not to APPROVE over them. An APPROVE anyway was taken as it stood (ready, or the PR with autoPr).
+  // Now the factory holds it for the person. Each case: the last round's verdict, and what the run must do.
+  const BLOCKER = 'VERDICT: CHANGES\nFINDINGS:\n- [blocker] src/mw.ts:9 any client can reset another client\'s bucket'
+  const MINOR_ONLY = 'VERDICT: CHANGES\nFINDINGS:\n- [minor] src/mw.ts:4 a name could be clearer'
+  const ROUND_LIMIT: Array<[string, string, 'needs-human' | 'ready', string]> = [
+    // The reported case: a major left open, an APPROVE over it.
+    ['an open major', CHANGES, 'needs-human', 'Retry-After is in ms, not seconds'],
+    // The same rule for the other severity it covers.
+    ['an open blocker', BLOCKER, 'needs-human', "any client can reset another client's bucket"],
+    // Negative control: a minor finding never stops an APPROVE, by this rule or another.
+    ['minor findings only', MINOR_ONLY, 'ready', ''],
+    // Negative control: the last round passed, so round 1's major was fixed: nothing is open.
+    ['round 2 passed', PASS, 'ready', ''],
+  ]
+  for (const [name, round2, phase, said] of ROUND_LIMIT) {
+    test(`F1: APPROVE at the round limit with ${name}`, { options: { skeptic: 'off', autoPr: 'on' } } as never, async ($: Engine, on: On) => {
+      const w = engine(on)
+      await toReviews($)
+      await answer($, 'a3', PASS)
+      await answer($, 'a4', CHANGES)
+      await answer($, 'a5', 'fixed')
+      await answer($, 'a6', PASS)
+      await answer($, 'a7', round2)
+      expect(last(w).subagentType).toBe('factory:approver')
+      await answer($, last(w).id, 'DECISION: APPROVE\nREASON: good enough')
+      const r = runOf(w)
+      const pushed = w.sent.some(s => /Push branch/.test(s))
+      if (phase === 'needs-human') {
+        expect(r.phase).toBe('needs-human')
+        expect(r.blocked).toEqual({ on: 'escalate', by: 'open-findings' })
+        expect(r.note).toContain("The approver would approve, but 1 blocker or major finding is still open from the last review round, on `src/mw.ts`; each is listed in the run's record")
+        // The note is posted on the run's issue: the finding's words, and the approver's REASON, stay in the record
+        // (factory review of fa12ae6, F2; of #285, F1 and F3).
+        expect(r.note).not.toContain(said)
+        expect(r.note).not.toContain('good enough')
+        expect(Object.entries(w.written).some(([k, v]) => /open-findings/.test(k) && v.includes('The approver said APPROVE (good enough)'))).toBe(true)
+        // autoPr is on: no PR is asked for.
+        expect(pushed).toBe(false)
+        expect(Object.entries(w.written).some(([k, v]) => k.includes('.record/') && /open-findings/.test(k) && v.includes(said))).toBe(true)
+      } else {
+        // autoPr is on: an APPROVE that stands goes on to the PR.
+        expect(pushed).toBe(true)
+      }
+    })
+  }
+
+  // Factory review of #285, F1/F3: an approver that explains its APPROVE by quoting the open finding.
+  test('F1: an APPROVE whose REASON quotes the open finding: the quote stays out of the note posted on the issue', { options: { skeptic: 'off' } } as never, async ($: Engine, on: On) => {
+    const w = engine(on)
+    await toReviews($)
+    await answer($, 'a3', PASS)
+    await answer($, 'a4', CHANGES)
+    await answer($, 'a5', 'fixed')
+    await answer($, 'a6', PASS)
+    await answer($, 'a7', CHANGES)
+    await answer($, last(w).id, 'DECISION: APPROVE\nREASON: Retry-After in ms at src/mw.ts:12 is acceptable')
+    const r = runOf(w)
+    expect(r.blocked).toEqual({ on: 'escalate', by: 'open-findings' })
+    expect(r.note).not.toMatch(/Retry-After|acceptable/)
+    expect(Object.entries(w.written).some(([k, v]) => /open-findings/.test(k) && v.includes('REASON') === false && v.includes('Retry-After in ms at src/mw.ts:12 is acceptable'))).toBe(true)
+  })
+
+  test('F1: the person approves it anyway: the PR says so, with the open finding first under "Not fixed"', { options: { skeptic: 'off' } } as never, async ($: Engine, on: On) => {
+    const w = engine(on)
+    await toReviews($)
+    await answer($, 'a3', PASS)
+    await answer($, 'a4', CHANGES)
+    await answer($, 'a5', 'fixed')
+    await answer($, 'a6', PASS)
+    await answer($, 'a7', CHANGES)
+    await answer($, last(w).id, 'DECISION: APPROVE\nREASON: good enough')
+    expect(runOf(w).blocked).toEqual({ on: 'escalate', by: 'open-findings' })
+    expect(w.asked.at(-1)).toMatch(/was held by the factory: findings are still open[\s\S]*Approve it anyway\?/)
+    expect(await command($, 'status')).toMatch(/approve-pr \(the person\): \/factory approve, or Approve PR, over the open blocker or major findings the factory held/)
+    await command($, 'approve')
+    expect(w.sent.at(-1)).toContain('approved by the person over open blocker or major findings the factory held; the approver had said APPROVE')
+    expect(w.sent.at(-1)).toMatch(/first under "Not fixed"[^\n]*\n- code \[major\]: src\/mw\.ts:12 Retry-After is in ms, not seconds/)
+  })
+
+  test('F1: with the other gates too (no check ran), one escalation names both', { options: { skeptic: 'off' } } as never, async ($: Engine, on: On) => {
+    const w = engine(on, { files: [], pkg: '{}' })
+    await toReviews($)
+    await answer($, 'a3', PASS)
+    await answer($, 'a4', CHANGES)
+    await answer($, 'a5', 'fixed')
+    await answer($, 'a6', PASS)
+    await answer($, 'a7', CHANGES)
+    await answer($, last(w).id, 'DECISION: APPROVE\nREASON: ok')
+    const r = runOf(w)
+    expect(r.blocked).toEqual({ on: 'escalate', by: 'open-findings' })
+    expect(r.note).toMatch(/no check ran[\s\S]*1 blocker or major finding is still open/)
+  })
+
+  test('F1: a major the skeptic refuted is not open: the APPROVE stands', async ($, on) => {
+    const w = engine(on)
+    await toReviews($)
+    await answer($, 'a3', PASS)
+    await answer($, 'a4', CHANGES)
+    expect(last(w).subagentType).toBe('factory:skeptic')
+    await answer($, last(w).id, 'F1: REFUTED src/mw.ts:12 the header is set in seconds at line 14')
+    expect(last(w).subagentType).toBe('factory:approver')
+    await answer($, last(w).id, 'DECISION: APPROVE\nREASON: ok')
+    expect(runOf(w).phase).toBe('ready')
+  })
+
   // #259: review rounds that don't converge stop before another builder round, and the open majors reach the PR.
   const THREE = { options: { skeptic: 'off', maxRounds: '3' } } as never
   const MAJOR_AGAIN = 'VERDICT: CHANGES\nFINDINGS:\n- [major] src/mw.ts:30 a DELETE sent with wget --method is not caught'
@@ -613,11 +722,32 @@ describe('a run from the feature to the PR', () => {
     await pane.unmount()
   })
 
+  // F2 (review of 2026-12-15): the staged scan failing used to read as nothing staged, and the commit went on.
+  test('F2: a staged scan git cannot run stops the run before the commit', async ($, on) => {
+    const w = engine(on, { dirty: true, outputs: { 'git diff --cached --no-renames --name-only --diff-filter=d -z': { exitCode: 128, stdout: '', stderr: 'fatal: index file corrupt' } } })
+    await toReviews($)
+    expect(w.ran.some(c => c.startsWith('git commit'))).toBe(false)
+    const r = runOf(w)
+    expect(r.phase).toBe('needs-human')
+    expect(r.note).toContain('could not list the staged files for files it never commits, so nothing was committed: fatal: index file corrupt')
+  })
+
+  test('F2: a change to a tracked .env that git add -u staged is unstaged and listed as left out', async ($, on) => {
+    const w = engine(on, { dirty: true, stagedNew: ['.env', 'src/mw.ts'] })
+    await toReviews($)
+    expect(w.ran).toContain('git reset -q -- .env')
+    expect(w.ran.indexOf('git commit -m factory: Rate limiter')).toBeGreaterThan(w.ran.indexOf('git reset -q -- .env'))
+    // Listed, as the title says (factory review of #285, F4).
+    const pane = await $.ui.mount({ ...PANE, surface: 'terminal' } as never)
+    expect(await texts(pane)).toMatch(/Left out of the commits: [^\n]*(^|[ ,])\.env/m)
+    await pane.unmount()
+  })
+
   test('a credential the builder committed itself stops the run before the checks', async ($, on) => {
     const w = engine(on, { committedNew: ['src/mw.ts', 'certs/server.key'] })
     await toReviews($)
     expect(w.ran).not.toContain('npm test')
-    expect(await bandText($)).toMatch(/committed files the factory never commits: certs\/server\.key/)
+    expect(await bandText($)).toMatch(/committed files the factory never commits \(added, or changed where the base has them\): certs\/server\.key/)
   })
 
   test('the history scan for committed credentials failing stops the run; it is not read as clean', async ($, on) => {
@@ -3837,7 +3967,7 @@ describe('the gate before the PR, protected paths and cost (intake on)', () => {
     const testsBefore = w.ran.filter(c => c === 'npm test').length
     await answer($, 'a5', 'DECISION: APPROVE\nREASON: fine')
     await command($, 'approve')
-    expect(w.ran).toContain('git fetch origin main')
+    expect(w.ran).toContain('git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main')
     expect(w.ran).toContain('git merge --no-edit origin/main')
     expect(w.ran.filter(c => c === 'npm test').length).toBe(testsBefore + 1)
     expect(w.sent.at(-1)).toMatch(/Push branch factory\/rate-limiter/)
@@ -3861,6 +3991,55 @@ describe('the gate before the PR, protected paths and cost (intake on)', () => {
     expect(w.ran).toContain('git merge --abort')
     expect(w.sent.length).toBe(sent)
     expect(await command($, 'status')).toMatch(/blocked on merge[\s\S]*conflicts with the latest origin\/main/)
+  })
+
+  // Review of 2026-12-15, F3: the fetch's result was ignored, and a base it couldn't read was taken as synced.
+  const SYNC: Array<[string, Record<string, { exitCode: number; stdout: string; stderr: string }>, RegExp | null]> = [
+    ['the remote can\'t be reached (offline): the run stops, no PR', { 'git ls-remote --exit-code --heads origin refs/heads/main': { exitCode: 128, stdout: '', stderr: "fatal: unable to access 'https://example.invalid/': Could not resolve host" } }, /could not reach origin[^\n]*Could not resolve host/],
+    ['the fetch fails after the remote answered: the run stops, no PR', { 'git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main': { exitCode: 128, stdout: '', stderr: 'fatal: the remote end hung up unexpectedly' } }, /could not fetch origin\/main[^\n]*hung up/],
+    // Factory review of fa12ae6, F3: a base the remote doesn't have (never pushed, or a commit) can't be synced with,
+    // and a Retry would never help: on to the PR, said in the record.
+    ['the remote has no such branch: on to the PR, not synced', { 'git ls-remote --exit-code --heads origin refs/heads/main': { exitCode: 2, stdout: '', stderr: '' } }, null],
+    ['fetched, but the ref reads as no commit: the run stops', { 'git rev-parse --verify --quiet origin/main^{commit}': { exitCode: 1, stdout: '', stderr: '' } }, /Fetched origin\/main, but git can't read it as a commit/],
+    // Controls: no origin at all goes on, said in the record; a base already in the branch goes on with no checks again.
+    ['no remote named origin: on to the PR, not synced', { 'git remote get-url origin': { exitCode: 2, stdout: '', stderr: "error: No such remote 'origin'" } }, null],
+    ['the base is already in the branch: on to the PR', {}, null],
+  ]
+  for (const [why, outputs, stops] of SYNC) {
+    test(`F3: ${why}`, ON as never, async ($: Engine, on: On) => {
+      const w = engine(on, { branch: 'main', outputs })
+      await intakeToReviews($, INTAKE('ACCEPT'))
+      await answer($, 'a4', PASS)
+      await answer($, 'a5', 'DECISION: APPROVE\nREASON: fine')
+      const sent = w.sent.length
+      const tests = w.ran.filter(c => c === 'npm test').length
+      await command($, 'approve')
+      expect(w.ran).not.toContain('git merge --no-edit origin/main')
+      expect(w.ran.filter(c => c === 'npm test').length).toBe(tests)
+      if (stops) {
+        expect(w.sent.length).toBe(sent)
+        expect(await command($, 'status')).toMatch(stops)
+        expect(runOf(w).blocked).toEqual({ on: 'merge' })
+      } else {
+        expect(w.sent.at(-1)).toMatch(/Push branch/)
+      }
+      if (why.startsWith('no remote') || why.startsWith('the remote has no such branch')) {
+        expect(w.ran.some(c => c.startsWith('git fetch'))).toBe(false)
+        const said = why.startsWith('no remote') ? 'No remote origin' : 'origin has no branch main'
+        expect(Object.entries(w.written).some(([k, v]) => /sync-with-the-base/.test(k) && v.includes(said) && v.includes('not synced'))).toBe(true)
+      }
+    })
+  }
+
+  test('F3: syncTarget: the remote the baseRef names, slashes in the branch kept', () => {
+    expect(syncTarget('origin/main')).toEqual({ remote: 'origin', branch: 'main', ref: 'origin/main' })
+    expect(syncTarget('upstream/main')).toEqual({ remote: 'upstream', branch: 'main', ref: 'upstream/main' })
+    expect(syncTarget('upstream/release/1.2')).toEqual({ remote: 'upstream', branch: 'release/1.2', ref: 'upstream/release/1.2' })
+    expect(syncTarget('feature/x')).toEqual({ remote: 'origin', branch: 'feature/x', ref: 'origin/feature/x' })
+    expect(syncTarget('main')).toEqual({ remote: 'origin', branch: 'main', ref: 'origin/main' })
+    expect(syncTarget('')).toBeNull()
+    expect(syncTarget(undefined)).toBeNull()
+    expect(fetchBaseArgs(syncTarget('upstream/release/1.2')!)).toEqual(['fetch', '--no-tags', 'upstream', '+refs/heads/release/1.2:refs/remotes/upstream/release/1.2'])
   })
 
   test('without autoMerge, or over an escalation, the PR prompt asks for no merge', ON as never, async ($: Engine, on: On) => {
@@ -4671,7 +4850,40 @@ describe('parseVerdict: a FINDINGS section said twice counts once', () => {
   })  // Review of #275 F1: a new finding on the same file listed first in the summary takes nothing from the repeat.
   test('a new finding first in the summary: the repeat is dropped, the new one kept with its text', () => {
     const v = parseVerdict(two(['- [blocker] a.ts:10 A in detail'], ['- [blocker] a.ts:200 B is new', '- [blocker] a.ts:10 A short']))
-    expect(v.findings.map(f => f.text)).toEqual(['A in detail', 'B is new'])
+    expect(v.findings.map(f => f.text)).toEqual(['A in detail (Also listed at a.ts:10 as: A short)', 'B is new'])
+  })
+
+  // Review of 2026-12-15, F4: findings pair by severity and place, so two different claims at one place were one,
+  // and the later claim was gone. They still count once (the summary case can't be told from it without judgment),
+  // but the later claim's words are kept on the finding. Each row: the two sections, and the text that must remain.
+  const claims: Array<[string, string, number, string[]]> = [
+    ['the reported case: two claims on one exact line',
+      'VERDICT: CHANGES\n- [major] auth.ts:42 Missing authorization check\n\nFINDINGS:\n- [major] auth.ts:42 Missing input validation', 1,
+      ['Missing authorization check', 'Missing input validation']],
+    ['two claims on overlapping ranges', two(['- [major] a.ts:10-20 the lock is never released'], ['- [major] a.ts:15 a SQL string is built from input']), 1,
+      ['the lock is never released', 'a SQL string is built from input']],
+    ['a claim on the file, no line', two(['- [major] a.ts:12 one thing'], ['- [major] a.ts another thing']), 1, ['one thing', 'another thing']],
+    ['an absolute path and a relative one', two(['- [major] /w/src/a.ts:3 one thing'], ['- [major] src/a.ts:3 another thing']), 1, ['one thing', 'another thing']],
+    // Controls: an exact repeat, and a repeat that only drops markup or case, add nothing to the text.
+    ['an exact repeat adds nothing', two(['- [major] a.ts:3 the header is in ms'], ['- [major] a.ts:3 the header is in ms']), 1, ['the header is in ms']],
+    ['a repeat in other case and markup adds nothing', two(['- [major] a.ts:3 the `Retry-After` header is in ms'], ['- [major] a.ts:3 The Retry-After header is in ms']), 1, ['the `Retry-After` header is in ms']],
+    ['a repeat that is part of the detail adds nothing', two(['- [major] a.ts:3 the header is in ms, not seconds, so clients wait 1000x'], ['- [major] a.ts:3 the header is in ms']), 1, ['the header is in ms, not seconds, so clients wait 1000x']],
+    // Control: claims on different lines stay two findings, as before.
+    ['different lines: two findings, each its own text', two(['- [major] a.ts:3 one thing'], ['- [major] a.ts:40 another thing']), 2, ['one thing', 'another thing']],
+  ]
+  for (const [why, answer, n, texts] of claims) {
+    test(`F4: ${why}`, () => {
+      const v = parseVerdict(answer)
+      expect(v.findings).toHaveLength(n)
+      const all = v.findings.map(f => f.text).join('\n')
+      for (const t of texts) expect(all).toContain(t)
+      if (texts.length === 1) expect(all).toBe(texts[0])
+    })
+  }
+  test("F4: #274's summary repeats are kept as words on their findings, still 5", () => {
+    const v = parseVerdict(REVIEW_274)
+    expect(v.findings).toHaveLength(5)
+    expect(v.findings[0]!.text).toMatch(/takes minors from every round[\s\S]*\(Also listed at [^\n]*leftovers\.ts:71 as: minors are taken from all rounds without dedupe/)
   })
 })
 

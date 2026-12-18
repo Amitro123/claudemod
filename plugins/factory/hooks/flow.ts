@@ -285,8 +285,15 @@ export function parseVerdict(answer: string): { state: 'pass' | 'changes'; findi
     const y = norm(b)
     return x === y || x.endsWith(`/${y}`) || y.endsWith(`/${x}`)
   }
+  // The pairing is by place, not by claim: two different claims at one place pair too (review of 2026-12-15, F4:
+  // "auth.ts:42 missing authorization check", then "auth.ts:42 missing input validation"). Which is a repeat said
+  // shorter and which another claim takes judgment no code here has, so the pair is still one finding, but the later
+  // claim is kept on it, word for word, unless the earlier one already says it: nothing a reviewer wrote is lost, and a
+  // summary that repeats every finding still counts once. The cost: two claims at one place count as one finding.
+  const flat = (t: string) => t.toLowerCase().replace(/[`*_]/g, '').replace(/\s+/g, ' ').trim()
   const taken = new Set<Finding>()
   const drop = new Set<Finding>()
+  const into = new Map<Finding, Finding>()
   for (const match of [samePlace, (a: string, b: string) => sameFile(a, b) && linesMeet(a, b)]) {
     for (const f of findings) {
       if (drop.has(f)) continue
@@ -295,10 +302,15 @@ export function parseVerdict(answer: string): { state: 'pass' | 'changes'; findi
       if (same) {
         taken.add(same)
         drop.add(f)
+        into.set(f, same)
       }
     }
   }
-  for (const f of drop) findings.splice(findings.indexOf(f), 1)
+  for (const f of drop) {
+    const kept = into.get(f)!
+    if (flat(f.text) && !flat(kept.text).includes(flat(f.text))) kept.text = `${kept.text} (Also listed at ${f.where} as: ${f.text})`
+    findings.splice(findings.indexOf(f), 1)
+  }
   const understood = parseUnderstood(answer)
   const notChecked = parseNotChecked(answer)
   const said = { ...(understood ? { understood } : {}), ...(notChecked ? { notChecked } : {}) }
@@ -1216,7 +1228,7 @@ export function nextActionsOf(run: Run | null, now: number): NextAction[] {
           { action: 'build-anyway', by: 'person', how: '/factory approve: past the intake, to the spec-writer; not yours to approve' },
           stop,
         ]
-      if (b?.on === 'escalate') return [{ action: 'approve-pr', by: 'person', how: `/factory approve, or Approve PR, over the approver's escalation; not yours to approve` }, rework, stop]
+      if (b?.on === 'escalate') return [{ action: 'approve-pr', by: 'person', how: `/factory approve, or Approve PR, over ${b.by === 'stall' ? 'the reviews that stopped converging' : b.by === 'open-findings' ? 'the open blocker or major findings the factory held' : "the approver's escalation"}; not yours to approve` }, rework, stop]
       if (b?.on === 'base') return [{ action: 'base', by: 'person', how: '/factory base <branch>: the branch the work is on top of' }, stop]
       return [
         { action: 'retry', by: 'claude', how: `${C} action "retry" (or /factory retry): runs the step that stopped again${b?.on === 'checks' || b?.on === 'setup' ? ', once the cause is fixed' : ''}` },

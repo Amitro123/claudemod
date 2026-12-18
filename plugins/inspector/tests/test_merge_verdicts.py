@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import json
+
+import pytest
 import sys
 from pathlib import Path
 
@@ -239,3 +241,131 @@ def test_two_different_verdicts_for_one_id_disagree_and_identical_ones_are_fine(
 def test_two_leads_with_the_same_id_are_refused(tmp_path, capsys) -> None:
     code, _, err = run(tmp_path, capsys, [lead("a.py:5", id="L1"), lead("b.py:1", id="L1")], [verdict("a.py:5", id="L1")])
     assert code == 2 and "two leads share the same id: L1" in err
+
+
+# Review of 2026-12-15, I1: `corrected` was copied key by key into the merged lead, after the verdict and its
+# provenance were set, so a verifier's malformed `corrected` could overwrite them. Each row: what `corrected` held,
+# and the text the refusal names. Chosen: the verdict itself, the identity (id, where), each provenance field the
+# merge writes, the reader's probe, and a key no producer writes.
+PROTECTED_ROWS = [
+    ({"verdict": "REAL"}, "verdict"),
+    ({"id": "L9"}, "id"),
+    ({"where": "z.py:9"}, "where"),
+    ({"verified_by": "reader"}, "verified_by"),
+    ({"verdict_basis": ""}, None),  # empty: skipped, as before; the merge writes nothing for it
+    ({"verdict_basis": "independent"}, "verdict_basis"),
+    ({"verifier_evidence": "made up"}, "verifier_evidence"),
+    ({"probe_file": None}, None),  # an empty value was skipped before and still is: no write, no refusal
+    ({"probe_file": "other.py"}, "probe_file"),
+    ({"not_verified": []}, "not_verified"),  # an empty list would have erased the lead's doubts
+    ({"not_verified": ["x"]}, "not_verified"),
+    ({"severity": "high"}, "severity"),
+]
+
+
+def test_corrected_cannot_write_protected_or_unknown_fields(tmp_path, capsys) -> None:
+    for corrected, named in PROTECTED_ROWS:
+        leads = [lead("a.py:1", id="L1", probe_file="probe.py")]
+        code, m, err = run(tmp_path, capsys, leads, [verdict("a.py:1", "NOT REAL", id="L1", corrected=corrected)])
+        if named is None:
+            assert code == 0 and m[0]["verdict"] == "NOT REAL" and m[0]["probe_file"] == "probe.py", (corrected, err)
+            continue
+        assert code == 2 and m is None, (corrected, code, m)
+        assert f"`corrected` may not set `{named}`" in err, (corrected, err)
+
+
+def test_corrected_cannot_clear_the_independent_check_warning(tmp_path, capsys) -> None:
+    leads = [lead("a.py:1", id="L1", probe_file="probe.py")]
+    code, m, err = run(tmp_path, capsys, leads, [verdict("a.py:1", "REAL", id="L1", corrected={"verdict_basis": "own probe"})])
+    assert code == 2 and m is None and "`corrected` may not set `verdict_basis`" in err
+    # Without the attempt, the warning stands.
+    code, m, _ = run(tmp_path, capsys, leads, [verdict("a.py:1", "REAL", id="L1")])
+    assert code == 0 and m[0]["verdict_basis"] == merge_verdicts.NOT_RECORDED_BASIS
+
+
+# Each legal key with a value of its type is kept; a wrong type is refused.
+def test_corrected_legal_keys_and_types(tmp_path, capsys) -> None:
+    ok = {"category": "broken-flow", "reach": "conditional", "reach_when": "a flag is on", "test_kind": "behavioral",
+          "query_run": {"mode": "read-only", "status": "executed", "observed": "3 rows"}}
+    code, m, err = run(tmp_path, capsys, [lead("a.py:1")], [verdict("a.py:1", corrected=ok)])
+    assert code == 0, err
+    for k, v in ok.items():
+        assert m[0][k] == v, k
+    for bad, named in (({"category": ["x"]}, "category"), ({"reach_when": 3}, "reach_when"),
+                       ({"test_kind": {"a": 1}}, "test_kind"), ({"query_run": "ran it"}, "query_run")):
+        code, m, err = run(tmp_path, capsys, [lead("a.py:1")], [verdict("a.py:1", corrected=bad)])
+        assert code == 2 and m is None and f"`corrected.{named}` must be" in err, (bad, err)
+
+
+# A verdict outside the four values was merged as it was (`verified_by: verifier`), or as `unverified` with
+# `verified_by: verifier` when missing. Case and spacing as the verifiers write them are accepted.
+def test_verdict_values(tmp_path, capsys) -> None:
+    for v in ("REAL", "REAL-LOW", "NOT REAL", "UNVERIFIABLE", "real-low", " Not Real "):
+        code, m, err = run(tmp_path, capsys, [lead("a.py:1")], [verdict("a.py:1", v)])
+        assert code == 0, (v, err)
+    for v in ("REALISH", "", None, "unverified", 1):
+        code, m, err = run(tmp_path, capsys, [lead("a.py:1")], [verdict("a.py:1", v)])
+        assert code == 2 and m is None and "`verdict` must be one of" in err, (v, err)
+
+
+# Review of 2026-12-15, I3: a plan beside the leads that could not be read (bad JSON, not an object, chunks of the
+# wrong shape) read as "no plan", so the check that every planned verdict file is merged was skipped. Each row: what
+# plan/expect.json holds, and whether the merge may write merged.json without --partial.
+def _plan_run(tmp_path, plan):
+    run = tmp_path / "run"
+    (run / "plan").mkdir(parents=True)
+    if plan is not None:
+        (run / "plan" / "expect.json").write_text(plan if isinstance(plan, str) else json.dumps(plan), encoding="utf-8")
+    (run / "leads.json").write_text(json.dumps([lead("a.py:1")]), encoding="utf-8")
+    (run / "verdicts-1.json").write_text(json.dumps([verdict("a.py:1")]), encoding="utf-8")
+    return run
+
+
+def _merge(run, capsys, *extra):
+    out = run / "merged.json"
+    code = merge_verdicts.main(["--leads", str(run / "leads.json"), "--verdicts", str(run / "verdicts-1.json"), "--out", str(out), *extra])
+    return code, out.exists(), capsys.readouterr().err
+
+
+PLAN_ROWS = [
+    # (name, plan, may merge without --partial)
+    ("no plan (a legacy run)", None, True),
+    ("a valid plan, complete", {"verifier_chunks": [{"verdicts": "verdicts-1.json"}]}, True),
+    ("a valid plan with no chunks", {"verifier_chunks": []}, True),
+    ("a valid plan, a chunk not passed", {"verifier_chunks": [{"verdicts": "verdicts-1.json"}, {"verdicts": "verdicts-2.json"}]}, False),
+    ("invalid JSON", "{not json", False),
+    ("not an object", "[]", False),
+    ("no verifier_chunks", {"phases": []}, False),
+    ("verifier_chunks not a list", {"verifier_chunks": "verdicts-1.json"}, False),
+    ("a chunk that is not an object", {"verifier_chunks": ["verdicts-1.json"]}, False),
+    ("a chunk with no verdicts file", {"verifier_chunks": [{"lines": 3}]}, False),
+    ("a chunk outside the run folder", {"verifier_chunks": [{"verdicts": "../verdicts-1.json"}]}, False),
+    ("a chunk with an absolute path", {"verifier_chunks": [{"verdicts": "/tmp/verdicts-1.json"}]}, False),
+]
+
+
+@pytest.mark.parametrize("name,plan,ok", PLAN_ROWS, ids=[r[0] for r in PLAN_ROWS])
+def test_plan_completeness(tmp_path, capsys, name, plan, ok):
+    run = _plan_run(tmp_path, plan)
+    code, wrote, err = _merge(run, capsys)
+    assert (code == 0 and wrote) if ok else (code == 2 and not wrote), (name, code, err)
+
+
+@pytest.mark.parametrize("plan", ["{not json", {"verifier_chunks": "x"}])
+def test_invalid_plan_with_partial_merges_and_says_completeness_is_unknown(tmp_path, capsys, plan):
+    code, wrote, err = _merge(_plan_run(tmp_path, plan), capsys, "--partial")
+    assert code == 0 and wrote and "completeness unknown" in err
+
+
+def test_unreadable_plan_is_not_read_as_no_plan(tmp_path, capsys, monkeypatch):
+    run = _plan_run(tmp_path, {"verifier_chunks": []})
+    real = open
+
+    def fake(path, *a, **kw):
+        if str(path).endswith("expect.json"):
+            raise PermissionError("denied")
+        return real(path, *a, **kw)
+
+    monkeypatch.setattr("builtins.open", fake)
+    code, wrote, err = _merge(run, capsys)
+    assert code == 2 and not wrote and "denied" in err

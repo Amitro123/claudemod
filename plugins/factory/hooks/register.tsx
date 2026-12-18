@@ -100,6 +100,7 @@ import {
 } from './flow'
 import { carriedBlock, carriedOf, LEFTOVERS_ASK_PLAN, LEFTOVERS_ASK_REVIEW, LEFTOVERS_FILE, leftoversBlock, leftoversDoc, leftoversOf, onChanged, parseFixedEarlier, withoutFixed } from './leftovers'
 import { KAIZEN_FILE, kaizenBlock, parseProcess, processLine, trimKaizen } from './kaizen'
+import { fetchBaseArgs, syncTarget } from './sync'
 import type { ProcessRole } from './kaizen'
 import { intakeNote, intakePrompt, linesByFile, parseIntake, reviewPlan, ROUTED_MODELS, touchesUi } from './intake'
 import { acceptComment, answeredSince, askComment, escalateComment, issueFeature, issueFile, LABEL, NEEDS_HUMAN_LABEL, NEEDS_INFO_LABEL, parseQueue, parseRestIssue, parseRestIssueList, queueLines, queueText, refusal, rejectComment } from './issues'
@@ -613,7 +614,7 @@ async function askPr($: EngineInterface, rid: string) {
   if (!r || (r.phase !== 'ready' && !escalated)) return
   const yes = escalated ? APPROVE_ANYWAY : OPEN_PR
   const lines = [
-    `The factory's change for "${titleOf(r.feature, 120)}" ${escalated ? (r.blocked?.on === 'escalate' && r.blocked.by === 'stall' ? 'was stopped before another builder round' : 'was escalated by the approver') : 'was approved'}: ${r.note}`,
+    `The factory's change for "${titleOf(r.feature, 120)}" ${escalated ? (r.blocked?.on === 'escalate' && r.blocked.by === 'stall' ? 'was stopped before another builder round' : r.blocked?.on === 'escalate' && r.blocked.by === 'open-findings' ? 'was held by the factory: findings are still open' : 'was escalated by the approver') : 'was approved'}: ${r.note}`,
     ...(r.stat || r.summary ? [`Changed: ${[r.stat, r.summary].filter(Boolean).join(' · ')}`] : []),
     `Branch ${r.branch}${r.recorded ? `; what each step said is in ${r.record}/` : ''}.`,
     '',
@@ -693,8 +694,9 @@ async function startBuild($: EngineInterface, rid: string, findings: Finding[], 
 }
 
 // What the builder left uncommitted is committed by the factory: reviewers and the PR see the same
-// commits. Tracked changes all go in; a new file only when it isn't installed dependencies, build
-// output or a credential (those are left out, and the run's note says so).
+// commits. Tracked changes go in, but for a never-commit file the base tracks (a .env); a new file only
+// when it isn't installed dependencies, build output or a credential (those are left out, and the
+// run's note says so).
 async function onBuilt($: EngineInterface, rid: string) {
   const r = await getRun($, rid)
   if (!r) return
@@ -706,9 +708,15 @@ async function onBuilt($: EngineInterface, rid: string) {
     const fresh = untracked.filter(p => !neverCommit(p) && !bySetup.has(p))
     let out = await git($, ['add', '-u'], r.worktree)
     if (out.exitCode === 0 && fresh.length) out = await git($, ['add', '--', ...fresh], r.worktree)
-    // A new file the builder staged itself (git add .env) is in the index, not untracked: unstaged too.
+    // A new file the builder staged itself (git add .env) is in the index, not untracked: unstaged too. So is
+    // a change to a never-commit file the base tracks, which `git add -u` staged (review of 2026-12-15, F2):
+    // left in the worktree, out of the commit, and listed. A scan git can't run stops before the commit.
     const added = out.exitCode === 0 ? await git($, stagedAddsArgs, r.worktree) : null
-    const sneaked = added?.exitCode === 0 ? added.stdout.split('\0').filter(p => p && neverCommit(p)) : []
+    if (added && added.exitCode !== 0) {
+      await block($, rid, { on: 'builder' }, `The factory could not list the staged files for files it never commits, so nothing was committed: ${tailOf(`${added.stdout}\n${added.stderr}`, 2)}`)
+      return
+    }
+    const sneaked = added ? added.stdout.split('\0').filter(p => p && neverCommit(p)) : []
     if (sneaked.length) {
       out = await git($, ['reset', '-q', '--', ...sneaked], r.worktree)
       skipped.push(...leftOut(sneaked).filter(p => !skipped.includes(p)))
@@ -736,7 +744,7 @@ async function onBuilt($: EngineInterface, rid: string) {
     return
   }
   if (leaked.length) {
-    await block($, rid, { on: 'builder' }, `The builder committed files the factory never commits: ${leaked.map(l => `${l.path} (in ${l.commits.map(c => c.slice(0, 7)).join(', ')})`).join(', ')}. Take them out of the branch's history, then retry.`)
+    await block($, rid, { on: 'builder' }, `The builder committed files the factory never commits (added, or changed where the base has them): ${leaked.map(l => `${l.path} (in ${l.commits.map(c => c.slice(0, 7)).join(', ')})`).join(', ')}. Take them out of the branch's history, then retry.`)
     return
   }
   // A session link in a commit message (the harness's attribution) would be published with the branch. It
@@ -1315,7 +1323,7 @@ async function buildAgainUnlessStalled($: EngineInterface, rid: string, changes:
 
 // The person decides: by the approver's ESCALATE, or by the factory when the rounds don't converge.
 async function escalate($: EngineInterface, rid: string, blocked: Blocked & { on: 'escalate' }, reason: string) {
-  await block($, rid, blocked, reason, r => (blocked.by ? r : { ...r, steps: { ...r.steps, approver: { ...r.steps.approver, state: 'changes' } } }))
+  await block($, rid, blocked, reason, r => (blocked.by === 'stall' ? r : { ...r, steps: { ...r.steps, approver: { ...r.steps.approver, state: 'changes' } } }))
   const r0 = await getRun($, rid)
   await recordStats($, rid)
   if (r0?.issue) {
@@ -1370,17 +1378,34 @@ async function onApprover($: EngineInterface, rid: string, answer: string, why: 
   // secrets) is the person's call, whatever the approver judged. A git failure fails closed.
   const { sentence: pathSentence, record: pathRecord } = parsed.decision === 'APPROVE' && r0 !== null ? await pathFloorOf($, r0) : { sentence: '', record: '' }
   const pathFloor = !!pathSentence
-  const decision = unverified || failingTests || pathFloor ? 'ESCALATE' : parsed.decision
-  const approverSaid = parsed.reason ? ` (${parsed.reason})` : ''
-  const reason = unverified
+  // Open findings: the last review round's blocker and major findings (after the skeptic's rulings) went to no
+  // builder when the round limit sent the run here. The prompt tells the approver not to APPROVE over them;
+  // this holds it whatever the approver said. The person can still approve it anyway, recorded as theirs.
+  const open = parsed.decision === 'APPROVE' && r0 !== null ? openMajors(r0) : []
+  const openSentence = open.length
+    // Counts and files only, as the stall says it: this reason is posted on the run's issue, which may be public, and
+    // an unfixed finding's words stay in the run's record (factory review of fa12ae6, F2).
+    ? `${open.length} blocker or major finding${open.length === 1 ? ' is' : 's are'} still open from the last review round, on ${[...new Set(open.map(({ finding: f }) => fileOfWhere(f.where)).filter(Boolean))].map(shownPath).join(', ') || 'no named file'}; each is listed in the run's record (open findings).`
+    : ''
+  const decision = unverified || failingTests || pathFloor || open.length ? 'ESCALATE' : parsed.decision
+  // With findings open, the approver's own REASON stays out of what is posted on the issue: an APPROVE over them
+  // usually explains itself by quoting them. It is kept in the run's record (factory review of #285, F1 and F3).
+  const approverSaid = parsed.reason && !open.length ? ` (${parsed.reason})` : ''
+  const plain = unverified
     ? `The approver would approve${approverSaid}, but no check ran, so nothing was verified by running it. Approve the PR anyway if the reviews are enough, or set the checks option.${pathFloor ? ` ${pathSentence}` : ''}`
     : failingTests
       ? `The approver would approve${approverSaid}, but the builder reported failing tests: ${r0!.builderTests!.text}. Approve the PR anyway if they aren't the change's, or send it back with /factory rework.${pathFloor ? ` ${pathSentence}` : ''}`
       : pathFloor
         ? `The approver would approve${approverSaid}, but ${pathSentence[0]!.toLowerCase()}${pathSentence.slice(1)} Approve the PR anyway if these changes are meant, or send it back with /factory rework.`
         : parsed.reason
+  const reason = !open.length
+    ? plain
+    : unverified || failingTests || pathFloor
+      ? `${plain} ${openSentence}`
+      : `The approver would approve${approverSaid}, but ${openSentence} Approve the PR anyway with them listed as not fixed, or send it back with /factory rework.`
   if (pathFloor) await record($, rid, 'path rules', pathRecord)
-  if (decision === 'ESCALATE') return escalate($, rid, { on: 'escalate' }, reason)
+  if (open.length) await record($, rid, 'open findings', [`The approver said APPROVE${parsed.reason ? ` (${parsed.reason})` : ''}; the factory held it for these findings of the last review round:`, ...open.map(({ role, finding: f }) => `[${f.severity}] ${role}: ${f.where} ${f.text}`)].join('\n'))
+  if (decision === 'ESCALATE') return escalate($, rid, open.length ? { on: 'escalate', by: 'open-findings' } : { on: 'escalate' }, reason)
   // The approver is an agent: the PR, outward-facing, waits for the person unless autoPr is on.
   if (autoPr) return finish($, rid, reason, true)
   const ready = await patch($, rid, r => ({ ...moveTo(r, 'ready', `approved${reason ? `: ${reason}` : ''}. Open the PR when you're ready`), steps: { ...r.steps, approver: { ...r.steps.approver, state: 'pass' } } }))
@@ -1594,12 +1619,39 @@ async function finish($: EngineInterface, rid: string, reason: string, byApprove
 }
 
 async function syncWithBase($: EngineInterface, rid: string, r: Run): Promise<boolean> {
-  const base = prBaseOf(r)
-  if (!base || forbidsPush(r.feature)) return true
-  const remote = `origin/${base}`
-  await git($, ['fetch', 'origin', base], r.worktree)
+  const target = syncTarget(r.baseRef)
+  if (!target || forbidsPush(r.feature)) return true
+  const remote = target.ref
+  // No such remote (a repository with no origin), or a remote that answers without the branch (a base never pushed,
+  // or a commit named with /factory base): nothing to sync with, and the record says so rather than the run reading
+  // as synced. A remote that can't be reached stops the run: the PR would otherwise go out tested on a base that may
+  // be old (review of 2026-12-15, F3). `ls-remote --exit-code` exits 2 only when it reached the remote and found no
+  // such ref (factory review of fa12ae6, F3).
+  const unsynced = async (why: string) => {
+    await record($, rid, 'sync with the base', `${why}: the branch was not synced with ${remote}. The checks ran on the run's own base.`)
+    return true
+  }
+  if ((await git($, ['remote', 'get-url', target.remote], r.worktree)).exitCode !== 0) return unsynced(`No remote ${target.remote}`)
+  const listed = await git($, ['ls-remote', '--exit-code', '--heads', target.remote, `refs/heads/${target.branch}`], r.worktree)
+  if (listed.exitCode === 2) return unsynced(`${target.remote} has no branch ${target.branch}`)
+  if (listed.exitCode !== 0) {
+    const err = tailOf(`${listed.stdout}\n${listed.stderr}`, 2) || `exit code ${listed.exitCode}`
+    await record($, rid, 'sync with the base', `git ls-remote ${target.remote} failed:\n${err}`)
+    await block($, rid, { on: 'merge' }, `The factory could not reach ${target.remote} to sync the branch with ${remote} before the PR: ${err}. Retry once ${target.remote} can be reached, or /factory stop.`)
+    return false
+  }
+  const fetched = await git($, fetchBaseArgs(target), r.worktree)
+  if (fetched.exitCode !== 0) {
+    const err = tailOf(`${fetched.stdout}\n${fetched.stderr}`, 2) || `exit code ${fetched.exitCode}`
+    await record($, rid, 'sync with the base', `git ${fetchBaseArgs(target).join(' ')} failed:\n${err}`)
+    await block($, rid, { on: 'merge' }, `The factory could not fetch ${remote} to sync the branch with it before the PR: ${err}. Retry, or /factory stop.`)
+    return false
+  }
   const there = await git($, ['rev-parse', '--verify', '--quiet', `${remote}^{commit}`], r.worktree)
-  if (there.exitCode !== 0 || !there.stdout.trim()) return true
+  if (there.exitCode !== 0 || !there.stdout.trim()) {
+    await block($, rid, { on: 'merge' }, `Fetched ${remote}, but git can't read it as a commit, so the branch wasn't synced with it. Retry, or /factory stop.`)
+    return false
+  }
   const tip = there.stdout.trim()
   if ((await git($, ['merge-base', '--is-ancestor', tip, 'HEAD'], r.worktree)).exitCode === 0) {
     await patch($, rid, cur => ({ ...cur, synced: tip }))
@@ -1637,7 +1689,6 @@ async function syncWithBase($: EngineInterface, rid: string, r: Run): Promise<bo
   return true
 }
 
-const prBaseOf = (r: Run) => r.baseRef?.replace(/^(origin|upstream)\//, '') ?? ''
 
 async function openPr($: EngineInterface, rid: string, reason: string, byApprover: boolean) {
   let moved = false
@@ -1913,7 +1964,7 @@ async function approveNow($: EngineInterface, rid: string, goalTasks?: GoalTask[
     return 'Past the intake: the spec-writer starts.'
   }
   if (r.phase === 'ready' || (r.phase === 'needs-human' && r.blocked?.on === 'escalate')) {
-    void serial($, rid, () => finish($, rid, r.phase === 'ready' ? r.note.replace(/\. Open the PR when you're ready$/, '') : r.blocked?.on === 'escalate' && r.blocked.by === 'stall' ? 'approved by the person after the reviews stopped converging; no approver ran' : 'approved by the person over the approver', r.phase === 'ready'))
+    void serial($, rid, () => finish($, rid, r.phase === 'ready' ? r.note.replace(/\. Open the PR when you're ready$/, '') : r.blocked?.on === 'escalate' && r.blocked.by === 'stall' ? 'approved by the person after the reviews stopped converging; no approver ran' : r.blocked?.on === 'escalate' && r.blocked.by === 'open-findings' ? 'approved by the person over open blocker or major findings the factory held; the approver had said APPROVE' : 'approved by the person over the approver', r.phase === 'ready'))
     return forbidsPush(r.feature) ? 'Approved: the feature says not to push, so Claude gives you the commands to open the PR.' : 'Approved: Claude opens the PR.'
   }
   if (r.phase === 'needs-human') return `Nothing to approve: ${r.note} /factory retry runs that step again; /factory stop ends the run.`
@@ -1924,7 +1975,7 @@ async function approveNow($: EngineInterface, rid: string, goalTasks?: GoalTask[
 async function retryNow($: EngineInterface, rid: string): Promise<string> {
   const r = await getRun($, rid)
   if (!r || r.phase !== 'needs-human' || !r.blocked) return 'Nothing to retry.'
-  if (r.blocked.on === 'escalate') return `${r.blocked.by === 'stall' ? "The reviews aren't converging" : 'The approver escalated'}: /factory approve opens the PR anyway, /factory rework narrows the change, /factory stop ends the run.`
+  if (r.blocked.on === 'escalate') return `${r.blocked.by === 'stall' ? "The reviews aren't converging" : r.blocked.by === 'open-findings' ? 'Blocker or major findings are still open' : 'The approver escalated'}: /factory approve opens the PR anyway, /factory rework narrows the change, /factory stop ends the run.`
   const b = r.blocked
   void serial($, rid, async () => {
     if (b.on === 'intake' || (b.on === 'start' && b.role === 'intake')) return startIntake($, rid)

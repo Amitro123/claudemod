@@ -69,9 +69,48 @@ test('a file the builder staged as a rename to .env (git mv) is a new file to th
   const staged = r.git(...stagedAddsArgs).split('\0').filter(Boolean)
   assert.deepEqual(staged.sort(), ['.env', 'docs.md'])
   assert.deepEqual(staged.filter(neverCommit), ['.env'])
-  // Without --no-renames, git's rename detection calls both renames and --diff-filter=A sees neither.
-  const withoutFlag = stagedAddsArgs.filter(a => a !== '--no-renames')
-  assert.equal(r.git(...withoutFlag), '')
+})
+
+// Review of 2026-12-15, F2: both scans asked git for added files only (--diff-filter=A), so a never-commit file
+// the base already tracks, changed by the builder, went into the commit and past the history scan. Now every
+// change but a deletion counts. Each case: the files the base has, what the builder does, and what is found.
+const write2 = (r, path) => { writeFileSync(join(r.git('rev-parse', '--show-toplevel').trim(), path), 'PLACEHOLDER=changed\n') }
+const TRACKED = [
+  // The reported case, and its other never-commit shapes.
+  ['a tracked .env changed', ['.env'], r => write2(r, '.env'), ['.env']],
+  ['a tracked .env.production changed', ['.env.production'], r => write2(r, '.env.production'), ['.env.production']],
+  ['a tracked key outside the test folders changed', ['certs/server.key'], r => write2(r, 'certs/server.key'), ['certs/server.key']],
+  // Negative controls: a deletion takes a credential out, it never adds one; a sample .env and a fixture key
+  // are files a change may change; an ordinary file is untouched by the rule.
+  ['a tracked .env deleted', ['.env'], r => r.git('rm', '-q', '.env'), []],
+  ['a tracked .env.example changed', ['.env.example'], r => write2(r, '.env.example'), []],
+  ['a tracked fixture key changed', ['tests/fixtures/server.pem'], r => write2(r, 'tests/fixtures/server.pem'), []],
+  ['an ordinary tracked file changed', ['src/a.ts'], r => write2(r, 'src/a.ts'), []],
+]
+for (const [name, inBase, change, found] of TRACKED) {
+  test(`F2 staged: ${name}`, t => {
+    const r = repo(t, inBase)
+    change(r)
+    r.git('add', '-u')
+    assert.deepEqual(r.git(...stagedAddsArgs).split('\0').filter(Boolean).filter(neverCommit), found)
+  })
+  test(`F2 committed: ${name}`, t => {
+    const r = repo(t, inBase)
+    change(r)
+    const c = r.commit('builder')
+    assert.deepEqual(r.scan(), found.map(path => ({ path, commits: [c] })))
+  })
+}
+
+test('F2: a tracked .env changed and then restored: the net diff is empty, the history still has it', t => {
+  const r = repo(t, ['.env'])
+  write2(r, '.env')
+  const changed = r.commit('change env')
+  r.write('.env')
+  const restored = r.commit('restore env')
+  assert.equal(r.git('diff', '--name-only', r.base, 'HEAD'), '')
+  // Both commits changed it; newest first.
+  assert.deepEqual(r.scan(), [{ path: '.env', commits: [restored, changed] }])
 })
 
 test('a .env added and then deleted: the net diff is empty, the history still has it', t => {

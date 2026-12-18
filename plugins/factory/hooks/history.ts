@@ -32,20 +32,24 @@ export function leftOut(paths: readonly string[]): string[] {
   return out
 }
 
-// Every file a commit since the base added, commit by commit: what is pushed is the history, not the
-// net diff, so a .env added and deleted again, or renamed away, is still in it. By name only, never
+// Every file a commit since the base added or changed, commit by commit: what is pushed is the history, not
+// the net diff, so a .env added and deleted again, or renamed away, is still in it. A change to a file the
+// base already tracks counts too (--diff-filter=d: everything but a deletion; review of 2026-12-15, F2): a
+// tracked .env given a value is as published as a new one. A deletion never adds a credential. By name only, never
 // contents. --no-renames: a rename is a delete and an add, with no similarity guess deciding it. A
 // merge is compared with its first parent, so a file the merge itself adds counts (git log shows a
 // merge with no files otherwise); the merged branch's own commits are walked as well.
 // --no-show-signature: a person's log.showSignature would print signature text into the output.
 // Each commit starts with an empty field (%x00), a path is never empty: the next field is its id.
 export const historyArgs = (base: string) =>
-  ['log', '--no-show-signature', '--no-renames', '--diff-merges=first-parent', '--diff-filter=A', '--name-only', '-z', '--format=%x00%H', `${base}..HEAD`]
+  ['log', '--no-show-signature', '--no-renames', '--diff-merges=first-parent', '--diff-filter=d', '--name-only', '-z', '--format=%x00%H', `${base}..HEAD`]
 
-// The new files in the index, before the factory's own commit: a file the builder staged itself never
-// went through the untracked-file filter. --no-renames for the same reason as the history scan: a
-// staged `git mv config.txt .env` is a rename to git's default diff, and --diff-filter=A misses it.
-export const stagedAddsArgs = ['diff', '--cached', '--no-renames', '--name-only', '--diff-filter=A', '-z']
+// The files in the index, added or changed, before the factory's own commit: a file the builder staged
+// itself never went through the untracked-file filter, and `git add -u` stages every tracked change, a
+// tracked .env's included. Deletions aren't listed (--diff-filter=d), as in the history scan.
+// --no-renames for the same reason as the history scan: a staged `git mv config.txt .env` is a rename to
+// git's default diff, and a filter on adds would miss it.
+export const stagedAddsArgs = ['diff', '--cached', '--no-renames', '--name-only', '--diff-filter=d', '-z']
 
 const COMMIT_ID =/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/
 const malformed = (why: string) => new Error(`the history scan's output is not the shape it asked git for: ${why}`)

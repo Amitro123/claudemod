@@ -308,6 +308,83 @@ def _count(r: Run):
     return res("pass", f"{len(leads)} = {total} - {lc[1]}")
 
 
+class Leads:
+    """Which lead a verdict or a merged row names (review of 2026-12-15, I2). A lead's id is its own `id`, else
+    `L<position>` (1-based), as the plugin's merge numbers them; the gate keeps its own copy of that rule. A row names
+    a lead by its `id` when it has one, else by its exact `where`, else by its `where` without a ` [lead N]` suffix,
+    each only when exactly one lead has it. Rows of a legacy run whose suffixed `where` fits several leads stay
+    ambiguous: never guessed, checked by count only. In a run whose leads all have ids, a merged row must carry its
+    lead's id."""
+
+    def __init__(self, r: Run, leads: list):
+        self.r = r
+        self.leads = [x for x in leads if isinstance(x, dict)]
+        self.ids = [self.own_id(x) or f"L{n}" for n, x in enumerate(leads, 1) if isinstance(x, dict)]
+        self.by_id = {i: k for k, i in enumerate(self.ids)}
+        self.exact: dict[str, list[int]] = {}
+        self.bare: dict[str, list[int]] = {}
+        # Every lead numbered by a merge: a row without an id is no legacy row to count, it lost its id.
+        self.numbered = bool(self.leads) and all(self.own_id(x) for x in self.leads)
+        for k, x in enumerate(self.leads):
+            self.exact.setdefault(r.where(x), []).append(k)
+            self.bare.setdefault(self.base(x), []).append(k)
+
+    def own_id(self, x: dict) -> str:
+        v = x.get(self.r.f("id"))
+        return v.strip() if isinstance(v, str) else ""
+
+    def base(self, x: dict) -> str:
+        return LEAD_SUFFIX.sub("", self.r.where(x))
+
+    def resolve(self, x: dict, strict: bool = False) -> tuple[str, int | None, str]:
+        """("ok", lead, "") | ("ambiguous", None, base where) | ("unknown", None, why). `strict` (a merged row, which the
+        merge copies from its lead): a row with an `id` must keep that lead's `where`. A verdict may name its lead by `id`
+        with another `where`, as merge_verdicts.py accepts, unless that `where` is another lead's."""
+        i = self.own_id(x)
+        if i:
+            if i not in self.by_id:
+                return "unknown", None, f"id {i} names no lead"
+            k = self.by_id[i]
+            if strict and self.base(x) != self.base(self.leads[k]):
+                return "unknown", None, f"id {i} names the lead at {self.r.where(self.leads[k])}, but the row's where is {self.r.where(x)}"
+            other = self.exact.get(self.r.where(x)) or self.bare.get(self.base(x)) or []
+            if self.base(x) != self.base(self.leads[k]) and other and k not in other:
+                return "unknown", None, f"id {i} names the lead at {self.r.where(self.leads[k])}, its where {self.r.where(x)} another lead"
+            return "ok", k, ""
+        if strict and self.numbered:
+            return "unknown", None, f"{self.r.where(x)} has no id, and every lead has one (merge_verdicts.py copies it)"
+        for table, key in ((self.exact, self.r.where(x)), (self.bare, self.base(x))):
+            at = table.get(key, [])
+            if len(at) == 1:
+                return "ok", at[0], ""
+            if len(at) > 1 and table is self.bare:
+                return "ambiguous", None, key
+        return "unknown", None, f"{self.r.where(x)} is absent from leads"
+
+
+def norm_verdict(v: object) -> str:
+    return " ".join(str(v or "").split()).upper()
+
+
+def verdicts_by_lead(r: Run, L: Leads) -> tuple[dict[int, str], list[str], list[str]]:
+    """({lead: verdict}, orphans, conflicts) from every verdict file."""
+    got: dict[int, str] = {}
+    orphans, conflicts = [], []
+    for rel, d in r.items("verdicts"):
+        for v in d:
+            if not isinstance(v, dict):
+                continue
+            how, k, why = L.resolve(v)
+            if how == "unknown":
+                orphans.append(f"{rel}:{why}")
+            elif how == "ok":
+                val = norm_verdict(v.get(r.f("verdict")))
+                if k in got and got[k] != val:
+                    conflicts.append(f"{L.ids[k]} ({got[k]} vs {val})")
+                got[k] = val
+    return got, orphans, conflicts
+
+
 @check("verdicts.no_orphans")
 def _orph(r: Run):
     lrel, leads = r.one("leads")
@@ -316,13 +393,12 @@ def _orph(r: Run):
         return res("skipped", "needs leads.json")
     if not vs:
         return res("skipped", "no verdict files")
-    # a verdict may carry the ` [lead N]` suffix that disambiguates two leads with one `where`: compare on the base `where`
-    known = {LEAD_SUFFIX.sub("", r.where(x)) for x in leads if isinstance(x, dict)}
-    orphans = [(rel, r.where(v)) for rel, d in vs for v in d
-               if isinstance(v, dict) and LEAD_SUFFIX.sub("", r.where(v)) not in known]
+    # a verdict names its lead by `id` first; one with no `id` by `where`, with or without the ` [lead N]` suffix
+    _, orphans, conflicts = verdicts_by_lead(r, Leads(r, leads))
     n = sum(len(d) for _, d in vs)
-    if orphans:
-        return res("fail", f"{len(orphans)} verdicts name a where absent from leads: " + short(f"{a}:{w}" for a, w in orphans))
+    if orphans or conflicts:
+        return res("fail", "; ".join(([f"{len(orphans)} verdicts name no lead: " + short(orphans)] if orphans else [])
+                                     + ([f"{len(conflicts)} leads have two different verdicts: " + short(conflicts)] if conflicts else [])))
     return res("pass", f"{n} verdicts in {len(vs)} files all match a lead")
 
 
@@ -362,27 +438,65 @@ def _merged(r: Run):
     # carries ` [lead N]` on the disambiguated wheres. Compare on the base `where`, but the suffixes must be unique.
     suffixed = [r.where(x) for x in merged if isinstance(x, dict) and LEAD_SUFFIX.search(r.where(x))]
     dup_suffix = sorted(w for w, n in Counter(suffixed).items() if n > 1)
-    base = lambda x: LEAD_SUFFIX.sub("", r.where(x))
-    lw = Counter(base(x) for x in leads if isinstance(x, dict))
-    mw = Counter(base(x) for x in merged if isinstance(x, dict))
-    dropped = {v.upper() for v in r.p.get("dropped_verdicts", [])}
-    verdict_of = {}
-    for rel, d in r.items("verdicts"):
-        for v in d:
-            if isinstance(v, dict):
-                verdict_of[base(v)] = str(v.get(r.f("verdict")) or "").upper()
-    extra = [w for w in mw if w not in lw]
-    gone = [w for w in lw if mw[w] < lw[w] and verdict_of.get(w) not in dropped]
+    # Each merged row is bound to its lead (by id, else by where), and to that lead's own verdict: a count per
+    # `where` let two leads at one where swap verdicts, a row repeat, or a NOT REAL of one lead excuse the drop
+    # of another (review of 2026-12-15, I2).
+    L = Leads(r, leads)
+    dropped = {norm_verdict(v) for v in r.p.get("dropped_verdicts", [])}
+    unver = {norm_verdict(v) for v in r.p.get("unverified_values", ["unverified"])}
+    allowed = {norm_verdict(v) for v in r.p.get("verdict_values", ["REAL", "REAL-LOW", "NOT REAL", "UNVERIFIABLE"])}
+    given, _, _ = verdicts_by_lead(r, L)
+    vf = r.f("verdict")
+    rows: dict[int, int] = Counter()
+    extra, mismatch, bad_value, ambiguous = [], [], [], Counter()
+    for x in merged:
+        if not isinstance(x, dict):
+            continue
+        how, k, why = L.resolve(x, strict=True)
+        if how == "unknown":
+            extra.append(why)
+            continue
+        if how == "ambiguous":
+            ambiguous[why] += 1
+            continue
+        rows[k] += 1
+        val = norm_verdict(x.get(vf) or "unverified")
+        if val not in allowed | unver:
+            bad_value.append(f"{L.ids[k]}: {val or '(empty)'}")
+        elif k in given and val != given[k]:
+            mismatch.append(f"{L.ids[k]} ({r.where(x)}): merged {val}, verdict {given[k]}")
+        elif k not in given and val not in unver:
+            mismatch.append(f"{L.ids[k]} ({r.where(x)}): merged {val}, no verdict for it")
+    repeated = [f"{L.ids[k]} x{n}" for k, n in rows.items() if n > 1]
+    # A legacy run's ambiguous rows: at most as many as the leads of that where not bound by another row.
+    over = [f"{w} ({n} rows)" for w, n in ambiguous.items() if n + sum(rows[k] for k in L.bare.get(w, [])) > len(L.bare.get(w, []))]
+    free = {w: n for w, n in ambiguous.items()}
+    gone = []
+    for k in range(len(L.leads)):
+        if rows[k]:
+            continue
+        w = L.base(L.leads[k])
+        if free.get(w):
+            free[w] -= 1
+            continue
+        if given.get(k) not in dropped:
+            gone.append(f"{L.ids[k]} ({r.where(L.leads[k])})")
     problems = []
     if dup_suffix:
         problems.append(f"{len(dup_suffix)} suffixed wheres repeat in merged.json: " + short(dup_suffix))
     if extra:
         problems.append(f"{len(extra)} merged leads not in leads.json: " + short(extra))
+    if repeated or over:
+        problems.append(f"{len(repeated) + len(over)} leads appear more than once in merged.json: " + short(repeated + over))
     if gone:
         problems.append(f"{len(gone)} leads missing from merged.json without a dropped verdict: " + short(gone))
+    if bad_value:
+        problems.append(f"{len(bad_value)} merged verdicts outside the allowed values: " + short(bad_value))
+    if mismatch:
+        problems.append(f"{len(mismatch)} merged verdicts differ from their lead's verdict: " + short(mismatch))
     if problems:
         return res("fail", "; ".join(problems))
-    return res("pass", f"merged {sum(mw.values())} leads from {sum(lw.values())}")
+    return res("pass", f"merged {sum(rows.values()) + sum(ambiguous.values())} leads from {len(L.leads)}, each with its own verdict")
 
 
 @check("handoff.counts")
