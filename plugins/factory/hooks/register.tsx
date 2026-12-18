@@ -218,15 +218,16 @@ async function runConfigOf($: EngineInterface, r: Run): Promise<FactoryConfig> {
   const was = parseConfig(r.configAtStart)
   return { ...was, protectedPaths: grown(was.protectedPaths, now.protectedPaths), escalatePaths: grown(was.escalatePaths, now.escalatePaths), warnings: now.warnings }
 }
-// The checks file the same way: the commands it held at the start, plus any added since (a person who adds a
-// checks file after "no checks ran" gets it); a command taken out while the run builds still runs.
-function runChecksText(atStart: string | null | undefined, now: string | null): string | null {
-  if (atStart === undefined || atStart === null) return now
-  const was = parseChecksFile(atStart, [])
-  if (!was.length) return now
-  const key = (c: string[]) => JSON.stringify(c)
-  const seen = new Set(was.map(key))
-  return JSON.stringify([...was, ...(now === null ? [] : parseChecksFile(now, [])).filter(c => !seen.has(key(c)))])
+// The checks file the same way: the file as it was at the start decides, as it did then (its own list, or detection
+// when it had none), and the commands the file gained since run after it, never in place of it. A command taken out
+// while the run builds still runs; a file a builder writes after a start with none can't replace detection (factory
+// review of this change, F2). A run saved before the snapshot reads the file as it is.
+function runChecksOf(atStart: string | null | undefined, now: string | null): { checksFile: string | null; checksAdded?: string[][] } {
+  if (atStart === undefined) return { checksFile: now }
+  const was = atStart === null ? [] : parseChecksFile(atStart, [])
+  const seen = new Set(was.map(c => JSON.stringify(c)))
+  const added = (now === null ? [] : parseChecksFile(now, [])).filter(c => !seen.has(JSON.stringify(c)))
+  return { checksFile: was.length ? atStart : null, ...(added.length ? { checksAdded: added } : {}) }
 }
 // A role's skills: the option's for it, else the factory's own.
 // The skeptic has no skill of the factory's own: only one the skills option names.
@@ -873,9 +874,9 @@ async function checkCommands($: EngineInterface, r: Run): Promise<DetectedChecks
     }
     // The person's checks file sits in the main repository; .factory/ is git-excluded, so a worktree
     // never has it, and one the builder writes there must not count.
-    // A build run's: the file as it was at the start, plus commands added since (runChecksText).
-    const checksFile = r.kind === 'review' ? await checksText($, r.worktree) : runChecksText(r.checksAtStart, await checksText($, rootOf(r)))
-    return await detectProjectChecks(io, r.worktree, { explicit: checksOption, touched, spec, checksFile })
+    // A build run's: the file as it was at the start, plus commands added since (runChecksOf).
+    const file = r.kind === 'review' ? { checksFile: await checksText($, r.worktree) } : runChecksOf(r.checksAtStart, await checksText($, rootOf(r)))
+    return await detectProjectChecks(io, r.worktree, { explicit: checksOption, touched, spec, ...file })
   } catch (e) {
     return { checks: [], warnings: [String(e)], sources: {}, reason: `${NOTHING_RAN} Warning: ${String(e).slice(0, 120)}` }
   }

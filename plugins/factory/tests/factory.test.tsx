@@ -2566,7 +2566,7 @@ describe('commands the factory found run only once you let them', () => {
     expect(w.ran).toContain('make verify')
   })
 
-  test('a checks file the person adds while the run builds counts (checks only grow)', async ($, on) => {
+  test('a checks file the person adds while the run builds counts, beside what detection found (checks only grow)', async ($, on) => {
     const w = engine(on)
     await startRun($)
     await answer($, 'a1', SPEC_ANSWER)
@@ -2574,6 +2574,29 @@ describe('commands the factory found run only once you let them', () => {
     await command($, 'plan-approved')
     await answer($, 'a2', 'built')
     expect(w.ran).toContain('make verify')
+    expect(w.ran).toContain('npm test')
+  })
+
+  // Factory review of open item 22's fix, F2/F3: with no checks file at the start, one written mid-run replaced detection.
+  test('no checks file at the start, one written while the run builds: the detected checks still run', async ($, on) => {
+    const w = engine(on)
+    await startRun($)
+    await answer($, 'a1', SPEC_ANSWER)
+    w.written['/repo/.factory/checks.json'] = '["true"]'
+    await command($, 'plan-approved')
+    await answer($, 'a2', 'built')
+    expect(w.ran).toContain('npm test')
+  })
+
+  // F4: the merged list was serialized and parsed again, so the per-file cap of 20 entries cut a start file whose
+  // string entries split into more commands, with nothing changed mid-run.
+  test('a start file of 20 entries, one splitting into two commands: all 21 run, as before the snapshot', async ($, on) => {
+    const w = engine(on)
+    const entries = [...Array.from({ length: 19 }, (_, i) => `make c${i}`), 'make c19; make c20']
+    w.written['/repo/.factory/checks.json'] = JSON.stringify(entries)
+    await toReviews($)
+    expect(w.ran).toContain('make c0')
+    expect(w.ran).toContain('make c20')
   })
 
   // Without the skeptic: what the builder gets back. (The skeptic's own tests are below.)
@@ -4001,6 +4024,17 @@ describe('a build run cannot loosen the config it is judged by (open item 22)', 
     await answer($, id, 'DECISION: APPROVE\nREASON: fine')
     expect(runOf(w).phase).toBe('needs-human')
     expect(runOf(w).note).toContain('(matches plugins/factory/*)')
+  })
+
+  test('a protected_paths pattern the person adds while the run builds applies', async ($, on) => {
+    const w = engine(on, { changedFiles: CI })
+    await startRun($)
+    await answer($, 'a1', SPEC_ANSWER)
+    w.written[CONFIG] = JSON.stringify({ protected_paths: ['.github/*'] })
+    await command($, 'plan-approved')
+    await answer($, 'a2', 'built')
+    expect(w.spawned.filter(s => /review/.test(s.description))).toHaveLength(0)
+    expect(w.sends.at(-1)?.text ?? last(w).prompt).toMatch(/protected paths[\s\S]*M \.github\/workflows\/ci\.yml/)
   })
 
   test('the floor turned off before the run started stays off, as before', async ($, on) => {
