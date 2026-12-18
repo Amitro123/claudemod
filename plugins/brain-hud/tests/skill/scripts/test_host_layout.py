@@ -51,7 +51,9 @@ def test_safe_for_markdown_secret_straddling_the_cut_boundary_is_not_exposed():
 
 def test_redaction_runs_in_linear_time_on_hostile_lines():
     import time
-    for frag in ("-u a:", '"', ":", "-u :\"", "\\\"a:", "npm config set " + "key" * 100, "key", "npm config set -g key "):
+    for frag in ("-u a:", '"', ":", "-u :\"", "\\\"a:", "npm config set " + "key" * 100, "key", "npm config set -g key ",
+                 # the token family and Azure rules of 2026-12-18 (factory review of the change: -eyJ and eyJ_ were quadratic)
+                 "-eyJ", "eyJ_", "eyJaaaaaaaaaa.", "glpat-", "npm_", "AccountKey=", "SharedAccessKey=", "--account-key "):
         text = (frag * (50000 // len(frag)))[:50000]
         start = time.perf_counter()
         host_layout.redact_secrets(text)
