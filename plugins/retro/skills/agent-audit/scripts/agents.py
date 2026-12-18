@@ -540,12 +540,47 @@ def budget_limit(b: dict | None, units: int | None) -> int | None:
     return b["n"]
 
 
+# A shell command that writes something: a redirect, tee, a copy or move, or a script that opens or writes a file.
+SHELL_WRITE_RE = re.compile(r">|\btee\b|\bcp\b|\bmv\b|\bopen\(|\.write|write_text|json\.dump")
+
+
+def shell_writes(cmd: str, named: str, path: Path) -> bool:
+    """Whether a successful shell command may have written the deliverable: it names the path (as the brief
+    wrote it, resolved, or its file name alone) and writes something. Sub-agents write their files with `cat > f <<EOF` or a script as
+    often as with the Write tool (the inspector's readers and verifiers, 2026-12-18), so a file the Write tool
+    never touched is only `by another` when no shell command of the agent could have written it either."""
+    if not SHELL_WRITE_RE.search(cmd):
+        return False
+    if str(path) in cmd or (len(named) > 8 and named in cmd):
+        return True
+    # A script that builds the path from a folder (`D + "/sweep-3.json"`): the file's own name, as a whole word.
+    return bool(re.search(r"(?<![\w.-])" + re.escape(path.name) + r"(?![\w-])", cmd))
+
+
+def still_running(a: T.AgentRun) -> bool:
+    """An agent not done yet when the audit ran: Claude Code writes `"finished": true` in a sub-agent's meta file when
+    it ends and no such key while it runs. Only a background agent (its Agent call answered `async_launched`) or one a
+    plugin started (no Agent call, no status) can still be running while the main agent audits; a synchronous one
+    answered `completed`, and a meta that says `false` is an agent that stopped."""
+    return a.finished is None and (a.status == "async_launched" or (a.started_by != "main" and a.status is None))
+
+
+def deliverable_state(d: dict, running: bool = False) -> str:
+    """What the table says of one deliverable: `yes` when the agent wrote it (or, with no transcript, when it
+    exists), `by another` when it exists but the agent's transcript never wrote it (a shared queue lists every card),
+    `MISSING` when it isn't there, `not yet` when it isn't there and the agent is still running."""
+    if not d.get("exists"):
+        return "not yet" if running else "MISSING"
+    return "by another" if d.get("written_by_agent") is False else "yes"
+
+
 def audit_run(a: T.AgentRun, cwd: Path, ctx: dict | None = None) -> dict:
     ctx = ctx or {}
     brief, brief_file = followed_brief(a, cwd)
     terms = brief_terms(brief)
     calls = a.work_calls
     has_transcript = bool(a.calls)
+    running = still_running(a)
     failed = [c for c in calls if c.ok is False]
     seen: dict[tuple, list] = {}
     for c in calls:
@@ -556,11 +591,14 @@ def audit_run(a: T.AgentRun, cwd: Path, ctx: dict | None = None) -> dict:
     refused_writes = [target(c) for c in calls if c.tool in T.WRITE_TOOLS and c.ok is False]
     mutating = [c.brief() for c in calls if c.tool in ("Bash", "Shell", "PowerShell")
                 and mutating_outside_scratch(str(c.input.get("command", "")), cwd, c.tool)]
+    shell_cmds = [str(c.input.get("command", "")) for c in calls if c.tool in SHELL_TOOLS and c.ok is not False]
     deliver = []
     for d in terms["deliverables"]:
         path = resolve(d, cwd)
-        written_by_it = any(same_path(w, path, cwd) for w in writes)
+        written_by_it = any(same_path(w, path, cwd) for w in writes) or any(shell_writes(cmd, d, path) for cmd in shell_cmds)
         deliver.append({"path": d, "exists": path.exists(), "written_by_agent": written_by_it if has_transcript else None})
+    for d in deliver:
+        d["state"] = deliverable_state(d, running)
     outside, tried = [], []
     if terms["read_only"]:
         allowed = [resolve(d, cwd) for d in terms["deliverables"]]
@@ -582,7 +620,7 @@ def audit_run(a: T.AgentRun, cwd: Path, ctx: dict | None = None) -> dict:
         flags.append("no budget in the brief")
     missing = [d["path"] for d in deliver if not d["exists"]]
     if missing:
-        flags.append("deliverable missing: " + ", ".join(missing))
+        flags.append(("not written yet: " if running else "deliverable missing: ") + ", ".join(missing))
     if outside:
         flags.append("read-only brief, wrote: " + ", ".join(outside[:5]))
     if tried:
@@ -597,7 +635,9 @@ def audit_run(a: T.AgentRun, cwd: Path, ctx: dict | None = None) -> dict:
         flags.append(f"says {claimed} calls, transcript shows {measured}{why}")
     if a.reported_tool_uses is not None and measured is not None and a.reported_tool_uses != measured:
         flags.append(f"host counted {a.reported_tool_uses} calls, transcript shows {measured}")
-    if a.status and a.status != "completed":
+    if running:
+        flags.append("still running when audited: what it has not done yet is not judged")
+    elif a.status and a.status != "completed":
         flags.append(f"status {a.status}")
     if a.finished is False:
         flags.append("not finished")
@@ -621,7 +661,7 @@ def audit_run(a: T.AgentRun, cwd: Path, ctx: dict | None = None) -> dict:
         if c.ok is False and not HOST_RE.search(c.result[:500]):
             nxt = calls[i + 1] if i + 1 < len(calls) else None
             explained = nxt is None and " ".join(str(c.input.get("command", c.brief())).split()[:3]).lower() in (a.report or "").lower()
-            if (nxt is None and not explained) or (nxt is not None and nxt.ok is False and nxt.tool == c.tool and nxt.input == c.input):
+            if (nxt is None and not explained and not running) or (nxt is not None and nxt.ok is False and nxt.tool == c.tool and nxt.input == c.input):
                 unrecovered.append(f"{c.tool}: {c.brief(80)}")
     clear_brief = checks["numbered_asks"] and checks["deliverable_paths"]
     if loops:
@@ -633,13 +673,13 @@ def audit_run(a: T.AgentRun, cwd: Path, ctx: dict | None = None) -> dict:
         flags.append(f"budget in turns ({b['n']}): not checkable from calls, since one turn can make several")
     if over:
         (causes["execution"] if clear_brief else causes["brief"]).append(f"over budget ({measured}/{limit})" + ("" if clear_brief else " with unclear asks or deliverables"))
-    if missing:
+    if missing and not running:
         (causes["execution"] if checks["deliverable_paths"] else causes["brief"]).append("deliverable missing: " + ", ".join(missing))
     if outside or (terms["read_only"] and mutating):
         causes["execution"].append("broke the brief's read-only rule")
     elif tried:
         causes["execution"].append("tried to write outside what the read-only brief allows (the writes were refused)")
-    if not (a.report or "").strip() or a.finished is False:
+    if (not (a.report or "").strip() and not running) or a.finished is False:
         causes["execution"].append("ended without a report" if not (a.report or "").strip() else "did not finish")
     cmds = [(i, str(c.input.get("command", ""))) for i, c in enumerate(calls) if c.tool in DISCOVERY_TOOLS]
     board_reads = [i for i, cmd in cmds if BOARD_GET_RE.search(cmd)]
@@ -667,12 +707,12 @@ def audit_run(a: T.AgentRun, cwd: Path, ctx: dict | None = None) -> dict:
     if is_verifier and board_reads and (first_work is None or board_reads[0] < first_work):
         causes["execution"].append(
             "a verifier read the board before its own check: its verdicts may copy what it was meant to test")
-    struggled = bool(loops or unrecovered or missing or over)
+    struggled = bool(loops or unrecovered or (missing and not running) or over)
     fail_rate = (len(failed) / measured) if measured else 0.0
     model = a.model or ctx.get("default_model") or ""
     if model and SMALL_MODELS.search(model) and struggled and clear_brief and not host_hits:
         causes["model"].append(f"{model} struggled on a clear brief ({len(failed)}/{measured} calls failed): try a stronger model for this agent type")
-    elif model and LARGE_MODELS.search(model) and measured is not None and measured <= 6 and not failed and not missing and has_transcript:
+    elif model and LARGE_MODELS.search(model) and measured is not None and measured <= 6 and not failed and not missing and has_transcript and not running:
         causes["model"].append(f"{model} finished in {measured} calls with no failure: a smaller model may be enough (cost)")
     return {
         "agent": (a.agent_id or a.call_id) + (f"#{a.dispatch}" if a.dispatches > 1 else ""), "agent_id": a.agent_id,
@@ -681,7 +721,8 @@ def audit_run(a: T.AgentRun, cwd: Path, ctx: dict | None = None) -> dict:
         "source": ("transcript" if has_transcript else "brief and report only") + (", started by a plugin" if a.started_by == "plugin" else ""),
         "calls": measured, "failed": len(failed), "failed_calls": [f"{c.tool}: {c.brief()} -> {first_line(c.result)}" for c in failed][:10],
         "loops": loops, "minutes": round(s / 60, 1) if (s := T.seconds_between(a.start, a.end)) else None,
-        "budget": b, "read_only": terms["read_only"], "deliverables": deliver, "writes": writes, "mutating": mutating,
+        "budget": b, "budget_limit": limit, "units_worked": units, "running": running,
+        "read_only": terms["read_only"], "deliverables": deliver, "writes": writes, "mutating": mutating,
         "self_reported_calls": claimed, "host_reported_calls": a.reported_tool_uses,
         "asks": terms["asks"], "brief": brief, "report": a.report,
         "steps": [f"{c.tool}: {c.brief(120)}" + ("" if c.ok is not False else "  [failed]") for c in calls][:60],
@@ -729,6 +770,8 @@ def from_report_file(f: Path) -> dict:
         terms["budget"] = {"n": int(d["budget"]), "unit": "tool calls"}
     deliver = [{"path": x.get("path") if isinstance(x, dict) else x, "exists": Path(x.get("path") if isinstance(x, dict) else x).expanduser().exists(),
                 "written_by_agent": None} for x in d.get("deliverables") or []]
+    for x in deliver:
+        x["state"] = deliverable_state(x)
     flags = ["self-reported: no transcript checked"]
     n = d.get("tool_calls")
     b = terms["budget"]
@@ -743,7 +786,8 @@ def from_report_file(f: Path) -> dict:
         flags.append("blocked: " + "; ".join(map(str, d["blocked"]))[:200])
     return {"agent": d.get("agent") or f.stem, "brief_id": d.get("brief_id"), "type": d.get("type") or "?", "model": d.get("model"), "description": d.get("brief_id") or "",
             "source": f"report file {f.name}", "calls": None, "failed": None, "failed_calls": [], "loops": [], "minutes": None,
-            "budget": b, "read_only": terms["read_only"], "deliverables": deliver, "writes": [], "mutating": [],
+            "budget": b, "budget_limit": b["n"] if b and not b.get("per") and b["unit"] == "tool calls" else None,
+            "units_worked": None, "running": False, "read_only": terms["read_only"], "deliverables": deliver, "writes": [], "mutating": [],
             "self_reported_calls": n, "host_reported_calls": None, "asks": terms["asks"] or d.get("asked") or [],
             "brief": brief, "report": "\n".join(f"- {x}" for x in d.get("did") or []) + ("\nopen: " + "; ".join(d["open"]) if d.get("open") else ""),
             "steps": [], "flags": flags, "skill": d.get("skill"), "failure_rate": None, "discovery": [],
@@ -794,6 +838,32 @@ def coverage_line(c: dict) -> str:
             f"skipped lines: {c['skipped_lines']}; text cut at 2500 characters per brief and report, 60 steps and 10 failed calls per agent")
 
 
+def budget_cell(r: dict) -> str:
+    """The budget the agent's calls are held to: its total (`75: 25 per case` when 3 cases were worked), the
+    per-unit budget alone when the units can't be counted, the budget in turns, or none."""
+    b = r.get("budget")
+    if not b:
+        return "none"
+    if b["unit"] == "turns":
+        return f"{b['n']} turns"
+    if b.get("per"):
+        per = f"{b['n']} per {b['per']}"
+        return f"{r['budget_limit']}: {per}" if r.get("budget_limit") is not None else per
+    return str(b["n"])
+
+
+def deliverables_cell(r: dict) -> str:
+    ds = r.get("deliverables") or []
+    if not ds:
+        return "none named"
+    running = bool(r.get("running"))
+    states = [d.get("state") or deliverable_state(d, running) for d in ds]
+    cell_ = ", ".join(f"{Path(d['path']).name} {s}" for d, s in zip(ds, states))
+    if len(ds) > 1 and all(d.get("written_by_agent") is not None for d in ds):
+        cell_ = f"{sum(1 for d in ds if d['written_by_agent'])} of {len(ds)} written by it: " + cell_
+    return cell_
+
+
 def render(rows: list[dict], bud: list[dict], session: str | None, notes: list[str], roll: dict, coverage: dict | None = None) -> str:
     out = [f"# Sub-agent audit" + (f": {Path(session).name}" if session else ""), "", T.provenance()]
     if coverage:
@@ -808,9 +878,8 @@ def render(rows: list[dict], bud: list[dict], session: str | None, notes: list[s
             "(the sub-agent), **host** (a tool blocked, auth, a missing CLI), **model** (the model chosen for the task).", "",
             "| Agent | Skill | Type / model | Calls (budget) | Failed | Deliverables | Problems by owner |", "|---|---|---|---|---|---|---|"]
     for r in rows:
-        b = r["budget"]
-        calls = ("?" if r["calls"] is None else str(r["calls"])) + (f" ({b['n']}{' turns' if b['unit'] == 'turns' else ''})" if b else " (none)")
-        dl = ", ".join(f"{Path(d['path']).name} {'yes' if d['exists'] else 'MISSING'}" for d in r["deliverables"]) or "none named"
+        calls = ("?" if r["calls"] is None else str(r["calls"])) + f" ({budget_cell(r)})"
+        dl = deliverables_cell(r)
         out.append(f"| {cell(r['agent'][:12])} {cell(r['description'][:40])} | {cell(r.get('skill') or '-')} | {cell(r['type'])} / {cell(r['model'] or '?')} | "
                    f"{calls} | {'?' if r['failed'] is None else r['failed']} | {cell(dl)} | {cell(owners(r))} |")
     for key, title in (("by_skill", "By skill (what its briefs produce)"), ("by_model", "By model")):

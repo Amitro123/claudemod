@@ -72,7 +72,10 @@ needs. A handful of runs is a hint, not a measurement: say how many.
   the table says when a difference is only that.
 - **One run is not a budget**, and one failure on a small model is not proof it's too small.
 - **A file can exist without the agent writing it.** `exists` is checked now; `written_by_agent` says
-  whether its transcript wrote it.
+  whether its transcript wrote it. The table's Deliverables cell says `yes` (it wrote it), `by another`
+  (a shared queue lists every card), `MISSING`, or `not yet` for an agent still running.
+- **A running agent is not judged.** A background agent audited before it ends (no `finished` in its meta) gets
+  "still running" and no blame for what it hasn't written yet.
 - **Re-reading a file is not rediscovery.** Sub-agents start with an empty context; only repeated commands
   and searches count against the brief.
 - **Caps.** A `Budget:` line is a request. A cap the host enforces lives in the agent definition or the
