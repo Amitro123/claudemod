@@ -34,6 +34,7 @@ flowchart LR
 | 2026-12-01/02 (second retro) | (before this folder) | R1-R5 | R1 fragments for eval rows and changelogs (`tools/fragments.py`), R2 budget per case | R4, R5: fix-issue gotchas |
 | 2026-12-02 | (before this folder) | R10 | a `--find` fix (one listing per session) | retro CHANGELOG |
 | 2026-12-11 | [2026-12-11-review-rounds.md](2026-12-11-review-rounds.md) | R1-R6, plus #262 from the bottleneck study | R1 audit scratch (#263), R2 open-item fragments (#264), R3 helper (#265), #262 | R4 gotcha and run-logs (#266); R5, R6 no-change |
+| 2026-12-18 | [2026-12-18-org-context-run.md](2026-12-18-org-context-run.md) | the plugins run on another repository (org-context): an eval of each | #290 (agent-audit, tests), #292 (inspector), #291 (factory) | org-context got issues #65-#76 |
 
 A pattern across them: the same kind of lesson came back as a **shared file that every PR appends to** (the eval
 table and changelogs on 2026-12-01/02, open items on 2026-12-11). Each time the fix was a check in CI, not a line in a
