@@ -2554,6 +2554,28 @@ describe('commands the factory found run only once you let them', () => {
     expect(w.ran).toContain('npm test')
   })
 
+  // Open item 22: the checks file sits one folder above the worktree, where a builder can write.
+  test('a checks file emptied or replaced while the run builds: the commands of the start still run', async ($, on) => {
+    const w = engine(on)
+    w.written['/repo/.factory/checks.json'] = '["make verify"]'
+    await startRun($)
+    await answer($, 'a1', SPEC_ANSWER)
+    w.written['/repo/.factory/checks.json'] = '["true"]'
+    await command($, 'plan-approved')
+    await answer($, 'a2', 'built')
+    expect(w.ran).toContain('make verify')
+  })
+
+  test('a checks file the person adds while the run builds counts (checks only grow)', async ($, on) => {
+    const w = engine(on)
+    await startRun($)
+    await answer($, 'a1', SPEC_ANSWER)
+    w.written['/repo/.factory/checks.json'] = '["make verify"]'
+    await command($, 'plan-approved')
+    await answer($, 'a2', 'built')
+    expect(w.ran).toContain('make verify')
+  })
+
   // Without the skeptic: what the builder gets back. (The skeptic's own tests are below.)
   test('the question says it runs the code the builder wrote; .npmrc or a jest config changed asks again', { options: { skeptic: 'off' } } as never, async ($: Engine, on: On) => {
     const w = engine(on, { delivers: true })
