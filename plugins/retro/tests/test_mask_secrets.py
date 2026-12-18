@@ -351,3 +351,18 @@ def test_contextual_rules_equal_inspectors(name):
     spec.loader.exec_module(mod)
     ours, theirs = getattr(T, name), getattr(mod, name)
     assert (ours.pattern, ours.flags) == (theirs.pattern, theirs.flags)
+
+
+@pytest.mark.skipif(not INSPECTOR_DECIDE.is_file(), reason="inspector's decide.py is not beside this plugin")
+def test_contextual_rules_run_in_inspectors_order():
+    # The order matters (ENV runs last, so a JSON or flag value is taken first): the rules retro shares with inspector's
+    # mask_secrets run in the same sequence in mask() (factory review of this change, F2).
+    import inspect
+    import re as _re
+    spec = importlib.util.spec_from_file_location("_inspector_decide_order", INSPECTOR_DECIDE)
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod
+    spec.loader.exec_module(mod)
+    theirs = _re.findall(r"\b([A-Z_]+_RE)\.sub\(", inspect.getsource(mod.mask_secrets))
+    ours = [n for n in _re.findall(r"\b([A-Z_]+_RE)\.sub\(", inspect.getsource(T.mask)) if n in theirs]
+    assert len(theirs) > 10 and ours == theirs
