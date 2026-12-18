@@ -2,6 +2,7 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
 import type { ChecksIO, DetectedChecks } from './checks'
+import { parseChecksFile } from './checks'
 import type { Blocked, Check, Extra, Finding, Outcome, Phase, Review, Reviewer, Role, Run } from '../types'
 import type { DoctorItem } from './flow'
 import { buildRound, DIAGRAM, diagramSvg, pipelineLines } from './art'
@@ -202,7 +203,30 @@ const costTag = (r: Run) => {
 
 // The repository's .factory/config.json, read from the main checkout: a branch can't change it.
 async function configOf($: EngineInterface, root: string): Promise<FactoryConfig> {
-  return parseConfig(await $.fs.read(`${root}/.factory/config.json`).then(t => String(t), () => null))
+  return parseConfig(await configText($, root))
+}
+const configText = ($: EngineInterface, root: string) => $.fs.read(`${root}/.factory/config.json`).then(t => String(t), () => null)
+const checksText = ($: EngineInterface, root: string) => $.fs.read(`${root}/.factory/checks.json`).then(t => String(t), () => null)
+// A run's config: as it was when the run started, whose path lists a later change may add to but never take from.
+// The file sits one folder above the run's worktree, where its builder can write (open item 22): read fresh, a
+// builder could empty escalate_paths, protected_paths or a reviewer's budget for its own run. A run saved before
+// the snapshot existed reads the file as it is.
+const grown = (was: string[], now: string[]) => [...was, ...now.filter(p => !was.includes(p))]
+async function runConfigOf($: EngineInterface, r: Run): Promise<FactoryConfig> {
+  const now = await configOf($, rootOf(r))
+  if (r.configAtStart === undefined) return now
+  const was = parseConfig(r.configAtStart)
+  return { ...was, protectedPaths: grown(was.protectedPaths, now.protectedPaths), escalatePaths: grown(was.escalatePaths, now.escalatePaths), warnings: now.warnings }
+}
+// The checks file the same way: the commands it held at the start, plus any added since (a person who adds a
+// checks file after "no checks ran" gets it); a command taken out while the run builds still runs.
+function runChecksText(atStart: string | null | undefined, now: string | null): string | null {
+  if (atStart === undefined || atStart === null) return now
+  const was = parseChecksFile(atStart, [])
+  if (!was.length) return now
+  const key = (c: string[]) => JSON.stringify(c)
+  const seen = new Set(was.map(key))
+  return JSON.stringify([...was, ...(now === null ? [] : parseChecksFile(now, [])).filter(c => !seen.has(key(c)))])
 }
 // A role's skills: the option's for it, else the factory's own.
 // The skeptic has no skill of the factory's own: only one the skills option names.
@@ -335,7 +359,7 @@ async function spawnRole($: EngineInterface, rid: string, role: Role, prompt: st
   }
   const skills = skillsOf(role)
   if (skills.length) prompt = `${skillsLine(skills)}\n\n${prompt}`
-  const budget = (await configOf($, rootOf(r)).catch(() => DEFAULT_CONFIG)).budgets[role] ?? 0
+  const budget = (await runConfigOf($, r).catch(() => DEFAULT_CONFIG)).budgets[role] ?? 0
   if (budget > 0) prompt = `${prompt}\n\n${budgetLine(budget)}`
   // An agent of the session's own runs on its own model.
   const asked = model || modelOf(r, role)
@@ -446,8 +470,11 @@ async function start($: EngineInterface, args: string, extras: Extra[] = [], opt
   }
   await keepOutOfGit($, root)
   await readTheme($)
-  const cfg = await configOf($, root)
+  const atStart = await configText($, root)
+  const cfg = parseConfig(atStart)
   created.prices = cfg.prices
+  created.configAtStart = atStart
+  created.checksAtStart = await checksText($, root)
   const rid = await addRun($, created)
   await ensureTicking($)
   void $.ui.open({ id: PANE, title: PANE_TITLE })
@@ -846,7 +873,8 @@ async function checkCommands($: EngineInterface, r: Run): Promise<DetectedChecks
     }
     // The person's checks file sits in the main repository; .factory/ is git-excluded, so a worktree
     // never has it, and one the builder writes there must not count.
-    const checksFile = await $.fs.read(`${r.kind === 'review' ? r.worktree : rootOf(r)}/.factory/checks.json`).then(t => String(t), () => null)
+    // A build run's: the file as it was at the start, plus commands added since (runChecksText).
+    const checksFile = r.kind === 'review' ? await checksText($, r.worktree) : runChecksText(r.checksAtStart, await checksText($, rootOf(r)))
     return await detectProjectChecks(io, r.worktree, { explicit: checksOption, touched, spec, checksFile })
   } catch (e) {
     return { checks: [], warnings: [String(e)], sources: {}, reason: `${NOTHING_RAN} Warning: ${String(e).slice(0, 120)}` }
@@ -1007,7 +1035,7 @@ async function runChecks($: EngineInterface, rid: string) {
   // The repository's protected paths: a branch that modified or deleted one fails the checks, and
   // the builder is sent back with the list. Only a run's branch: a review changes nothing.
   if (r.kind !== 'review') {
-    const patterns = (await configOf($, rootOf(r))).protectedPaths
+    const patterns = (await runConfigOf($, r)).protectedPaths
     const names = patterns.length ? await git($, ['diff', '--name-status', '-z', r.base, 'HEAD'], r.worktree) : null
     const hits = names ? (names.exitCode === 0 ? protectedHits(names.stdout, patterns) : [`git could not list the branch's changes: ${tailOf(names.stderr, 1)}`]) : []
     if (hits.length) results.unshift({ cmd: 'protected paths', ok: false, tail: `The branch changed files the repository protects (.factory/config.json protected_paths); undo these changes:\n${hits.join('\n')}` })
@@ -1158,7 +1186,7 @@ async function startReviews($: EngineInterface, rid: string) {
   const found = before ? await routeOf($, before) : null
   const route = found ? { deep: found.deep, focus: found.focus } : null
   // With the intake's risk and surfaces: which reviewers run this round, and on which models.
-  const plan = before?.intake && route ? reviewPlan(before.intake, route, found!.uiTouched, await configOf($, rootOf(before))) : null
+  const plan = before?.intake && route ? reviewPlan(before.intake, route, found!.uiTouched, await runConfigOf($, before)) : null
   if (route?.focus.length || plan) await record($, rid, `review route, round ${(before?.round ?? 0) + 1}`, [...(plan ? plan.why.map(w => `- ${w}`) : route?.deep ? ['Deep review (the code reviewer on opus too).'] : []), ...(route?.focus ?? []).map(f => `- ${f}`)].join('\n'))
   const r = await patch($, rid, cur => {
     const round = cur.round + 1
@@ -1347,7 +1375,7 @@ async function startApprover($: EngineInterface, rid: string) {
 // The path floor: a branch that touches a file of escalate_paths (CI, dependencies, secrets) is the
 // person's call, whatever the approver judged. A git failure fails closed.
 async function pathFloorOf($: EngineInterface, r: Run): Promise<{ sentence: string; record: string }> {
-  const patterns = (await configOf($, rootOf(r))).escalatePaths
+  const patterns = (await runConfigOf($, r)).escalatePaths
   if (!patterns.length) return { sentence: '', record: '' }
   const names = await git($, ['diff', '--name-status', '-z', ...spanOf(r)], r.worktree)
   if (names.exitCode !== 0) {

@@ -3946,6 +3946,75 @@ describe('the path floor: a change to escalate_paths always reaches the person',
   })
 })
 
+// Open item 22 (#258 review F2/F4): the run's config is read from <root>/.factory/config.json, one folder above its own
+// worktree, where a build run may write. The rules it is judged by are the ones in force when it started; a change
+// made while it runs may add to the path lists (the person tightening them) but never take from them.
+describe('a build run cannot loosen the config it is judged by (open item 22)', () => {
+  const CONFIG = '/repo/.factory/config.json'
+
+  test('escalate_paths emptied while the run builds: an APPROVE over a workflow change still escalates', async ($, on) => {
+    const w = engine(on, { changedFiles: CI })
+    await toReviews($)
+    w.written[CONFIG] = '{"escalate_paths":[]}'
+    const id = await untilApprover($, w, new Set(['a1', 'a2']))
+    await answer($, id, 'DECISION: APPROVE\nREASON: fine')
+    expect(runOf(w).phase).toBe('needs-human')
+    expect(runOf(w).note).toContain('`.github/workflows/ci.yml` (matches .github/workflows/*)')
+  })
+
+  test('escalate_paths replaced while the run builds by one that misses the change: it still escalates', async ($, on) => {
+    const w = engine(on, { changedFiles: CI })
+    await toReviews($)
+    w.written[CONFIG] = '{"escalate_paths":["nothing/*"]}'
+    const id = await untilApprover($, w, new Set(['a1', 'a2']))
+    await answer($, id, 'DECISION: APPROVE\nREASON: fine')
+    expect(runOf(w).phase).toBe('needs-human')
+  })
+
+  test('a pattern the person adds while the run builds applies (the lists only grow)', async ($, on) => {
+    const w = engine(on, { changedFiles: ['M', 'plugins/factory/hooks/register.tsx', ''].join('\0') })
+    await toReviews($)
+    w.written[CONFIG] = '{"escalate_paths_extra":["plugins/factory/*"]}'
+    const id = await untilApprover($, w, new Set(['a1', 'a2']))
+    await answer($, id, 'DECISION: APPROVE\nREASON: fine')
+    expect(runOf(w).phase).toBe('needs-human')
+    expect(runOf(w).note).toContain('(matches plugins/factory/*)')
+  })
+
+  test('the floor turned off before the run started stays off, as before', async ($, on) => {
+    const w = engine(on, { changedFiles: CI })
+    w.written[CONFIG] = '{"escalate_paths":[]}'
+    await toReviews($)
+    const id = await untilApprover($, w, new Set(['a1', 'a2']))
+    await answer($, id, 'DECISION: APPROVE\nREASON: fine')
+    expect(runOf(w).phase).toBe('ready')
+  })
+
+  test('protected_paths emptied while the run builds: the branch still fails the checks', async ($, on) => {
+    const w = engine(on, { changedFiles: CI })
+    w.written[CONFIG] = JSON.stringify({ protected_paths: ['.github/*'] })
+    await startRun($)
+    await answer($, 'a1', SPEC_ANSWER)
+    w.written[CONFIG] = JSON.stringify({ protected_paths: [] })
+    await command($, 'plan-approved')
+    await answer($, 'a2', 'built')
+    expect(w.spawned.filter(s => /review/.test(s.description))).toHaveLength(0)
+    expect(w.sends.at(-1)?.text ?? last(w).prompt).toMatch(/protected paths[\s\S]*M \.github\/workflows\/ci\.yml/)
+  })
+
+  test("a reviewer's budget cut while the run builds: the reviewer is told the budget in force at the start", async ($, on) => {
+    const w = engine(on, { changedFiles: ['M', 'src/mw.ts', ''].join('\0') })
+    w.written[CONFIG] = JSON.stringify({ budgets: { code: 12 } })
+    await startRun($)
+    await answer($, 'a1', SPEC_ANSWER)
+    await command($, 'plan-approved')
+    w.written[CONFIG] = JSON.stringify({ budgets: { code: 1 } })
+    await answer($, 'a2', 'built')
+    const reviewer = w.spawned.find(s => /code/.test(s.description))!
+    expect(reviewer.prompt).toMatch(/Budget: about 12 tool calls/)
+  })
+})
+
 describe('the gate before the PR, protected paths and cost (intake on)', () => {
   test('a branch that changed a protected path fails the checks: the builder gets the list', ON as never, async ($: Engine, on: On) => {
     const w = engine(on, { configJson: JSON.stringify({ protected_paths: ['.github/*'] }), changedFiles: ['M', '.github/workflows/ci.yml', ''].join('\0') })
