@@ -47,5 +47,6 @@ path and the lead count (for example `/tmp/x/sweep-1.json 4`); never the array i
 reader's sibling: `where` (`path:line`), `what`, `breaks` (a promise or "sibling of <case>"; in OUTSIDE-IN mode the rule, boundary or expectation that is violated),
 `level` (`reproduced | read | suspect`), `category`, `change_status`, `reach`, `not_verified`,
 `impact` {`what`, `level`, `source`}, `change`, `test`. `probe` is required for `reproduced` or
-`read`. In normal mode a finding that breaks neither a promise nor a fixed bug's pattern is dropped. In OUTSIDE-IN mode such a lead is kept: `breaks` names the rule, boundary or expectation violated, as the field lists in references/outside-in.md say. A
+`read`; a `reproduced` lead names in `probe_input_source` the caller path from the entry point (the CLI command,
+hook or tool that reaches the function), not only the function that failed. In normal mode a finding that breaks neither a promise nor a fixed bug's pattern is dropped. In OUTSIDE-IN mode such a lead is kept: `breaks` names the rule, boundary or expectation violated, as the field lists in references/outside-in.md say. A
 `security` lead needs the fields references/labels.md names. Keep strings short.

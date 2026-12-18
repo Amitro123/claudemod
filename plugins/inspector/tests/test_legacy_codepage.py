@@ -56,7 +56,9 @@ def test_lint_leads_prints_a_message_that_quotes_the_lead(tmp_path) -> None:
 def test_merge_cards_prints_its_lint_lines(tmp_path) -> None:
     cards = tmp_path / "cards"
     cards.mkdir()
-    (cards / "1.json").write_text(json.dumps({"case": "#1", "complete": {"siblings": [LEAD]}}, ensure_ascii=False), encoding="utf-8")
+    marked = {**LEAD, "where": f"a.py:1 [lead {MARK}]"}       # each lint line starts with the where; the merge now
+    # turns default-on with a reach_when into conditional, so no L3 line quotes reach_when any more (issue #292)
+    (cards / "1.json").write_text(json.dumps({"case": "#1", "complete": {"siblings": [marked]}}, ensure_ascii=False), encoding="utf-8")
     out = ok(run("merge_cards.py", "--cards", str(cards), "--expect", "1", "--out", str(tmp_path / "leads.json")))
     assert MARK in out and json.loads((tmp_path / "leads.json").read_text(encoding="utf-8"))[0]["what"].endswith(MARK)
 

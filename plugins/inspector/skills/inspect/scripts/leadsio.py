@@ -45,6 +45,8 @@ def normalize_labels(lead: dict, who: str = "") -> list[str]:
     `reach_when` when that is empty. What was written stays under `category_as_written` / `reach_as_written`.
     Measured on a live run (2026-11-15): 4 of 33 leads carried an invented category (`consistency`, `correctness`,
     `hygiene`, `test-gap`) and 4 a sentence in `reach`; the counts per category and per reach then mean nothing.
+    `default-on` with a `reach_when` becomes `conditional` (lint_leads L3 warns on the same pair before the merge):
+    on a live run (2026-12, issue #292) 3 of 18 leads carried both.
     A missing label is left missing: the handoff shows it as it always did."""
     notes = []
     tag = f"{who} " if who else ""
@@ -68,6 +70,11 @@ def normalize_labels(lead: dict, who: str = "") -> list[str]:
                 lead["reach_when"] = " ".join(r.split())
             notes.append(f"{tag}{lead.get('where')}: reach '{' '.join(r.split())[:60]}' is not one of {', '.join(REACHES)}; "
                          "set to unknown, the text kept in reach_when")
+        when = " ".join(str(lead.get("reach_when") or "").split())
+        if lead["reach"].split(":")[0] == "default-on" and when:
+            lead["reach_as_written"], lead["reach"] = r, "conditional"
+            notes.append(f"{tag}{lead.get('where')}: reach default-on with reach_when ('{when[:60]}'); a named condition "
+                         "is conditional (references/labels.md), set to conditional")
     return notes
 
 

@@ -34,6 +34,11 @@ For each lead, work out for yourself first: read the code at the ref and write y
 Only afterwards read the investigator's probe and notes, and compare. If you read theirs first, you
 re-run their reasoning instead of checking it.
 
+A lead that fails when its function is called alone is checked through its entry point: run the lead's
+input through the CLI command, hook or tool that reaches the function. If every caller fails earlier or
+never passes that input, the proposed change changes nothing: the lead is NOT REAL (or REAL-LOW, if the
+function's own contract is broken), and the verdict says where the caller stops (issue #292).
+
 ## A saved probe
 
 A lead may carry `probe_file`: a script the reader ran, saved in the run folder (`path` is relative
