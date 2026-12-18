@@ -192,6 +192,10 @@ export type Run = {
   // .factory/config.json, else the defaults): the run's API-equivalent cost.
   usage?: Record<string, { input: number; output: number; cacheWrite: number; cacheRead: number }>
   prices?: Record<string, { input: number; output: number; cacheWrite: number; cacheRead: number }>
+  // The repository's .factory/config.json and .factory/checks.json as they were when the run started (null: none
+  // there). The run is judged by them; a later change may add to their lists, never take from them (open item 22).
+  configAtStart?: string | null
+  checksAtStart?: string | null
   // The latest base the branch was synced with before the PR, and whether the PR is merged once open
   // (the autoMerge option, on an approver's APPROVE only).
   synced?: string

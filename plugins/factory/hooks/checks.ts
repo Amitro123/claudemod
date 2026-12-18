@@ -246,6 +246,9 @@ export type DetectOptions = {
   // The text of the main repository's .factory/checks.json (null: none there). Given, it is the only
   // checks file read: the one under `root` (a worktree) is the builder's to write, so it doesn't count.
   checksFile?: string | null
+  // Commands a build run's checks file gained after the run started (open item 22): they run after the file's own,
+  // or after detection when the run started with no usable file, and never in place of either.
+  checksAdded?: string[][]
 }
 
 export const NOTHING_RAN = 'No checks were run: no test, lint or build command was found in the repository and the spec names no command that checks the change. Nothing was verified by running it.'
@@ -417,6 +420,7 @@ export async function detectProjectChecks(io: ChecksIO, root: string, opts: Dete
     }
     if (listed.length) add(listed, 'file')
     else add(detected, 'detected')
+    if (opts.checksAdded?.length) add(opts.checksAdded, 'file')
 
     const spec = opts.spec
     if (typeof spec === 'string' && spec) {

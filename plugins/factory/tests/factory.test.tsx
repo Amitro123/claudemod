@@ -2554,6 +2554,51 @@ describe('commands the factory found run only once you let them', () => {
     expect(w.ran).toContain('npm test')
   })
 
+  // Open item 22: the checks file sits one folder above the worktree, where a builder can write.
+  test('a checks file emptied or replaced while the run builds: the commands of the start still run', async ($, on) => {
+    const w = engine(on)
+    w.written['/repo/.factory/checks.json'] = '["make verify"]'
+    await startRun($)
+    await answer($, 'a1', SPEC_ANSWER)
+    w.written['/repo/.factory/checks.json'] = '["true"]'
+    await command($, 'plan-approved')
+    await answer($, 'a2', 'built')
+    expect(w.ran).toContain('make verify')
+  })
+
+  test('a checks file the person adds while the run builds counts, beside what detection found (checks only grow)', async ($, on) => {
+    const w = engine(on)
+    await startRun($)
+    await answer($, 'a1', SPEC_ANSWER)
+    w.written['/repo/.factory/checks.json'] = '["make verify"]'
+    await command($, 'plan-approved')
+    await answer($, 'a2', 'built')
+    expect(w.ran).toContain('make verify')
+    expect(w.ran).toContain('npm test')
+  })
+
+  // Factory review of open item 22's fix, F2/F3: with no checks file at the start, one written mid-run replaced detection.
+  test('no checks file at the start, one written while the run builds: the detected checks still run', async ($, on) => {
+    const w = engine(on)
+    await startRun($)
+    await answer($, 'a1', SPEC_ANSWER)
+    w.written['/repo/.factory/checks.json'] = '["true"]'
+    await command($, 'plan-approved')
+    await answer($, 'a2', 'built')
+    expect(w.ran).toContain('npm test')
+  })
+
+  // F4: the merged list was serialized and parsed again, so the per-file cap of 20 entries cut a start file whose
+  // string entries split into more commands, with nothing changed mid-run.
+  test('a start file of 20 entries, one splitting into two commands: all 21 run, as before the snapshot', async ($, on) => {
+    const w = engine(on)
+    const entries = [...Array.from({ length: 19 }, (_, i) => `make c${i}`), 'make c19; make c20']
+    w.written['/repo/.factory/checks.json'] = JSON.stringify(entries)
+    await toReviews($)
+    expect(w.ran).toContain('make c0')
+    expect(w.ran).toContain('make c20')
+  })
+
   // Without the skeptic: what the builder gets back. (The skeptic's own tests are below.)
   test('the question says it runs the code the builder wrote; .npmrc or a jest config changed asks again', { options: { skeptic: 'off' } } as never, async ($: Engine, on: On) => {
     const w = engine(on, { delivers: true })
@@ -3943,6 +3988,86 @@ describe('the path floor: a change to escalate_paths always reaches the person',
     const note = runOf(w).note
     expect(note).toContain('w9.yml` (matches .github/workflows/*), and 2 more')
     expect(note).not.toContain('w10.yml')
+  })
+})
+
+// Open item 22 (#258 review F2/F4): the run's config is read from <root>/.factory/config.json, one folder above its own
+// worktree, where a build run may write. The rules it is judged by are the ones in force when it started; a change
+// made while it runs may add to the path lists (the person tightening them) but never take from them.
+describe('a build run cannot loosen the config it is judged by (open item 22)', () => {
+  const CONFIG = '/repo/.factory/config.json'
+
+  test('escalate_paths emptied while the run builds: an APPROVE over a workflow change still escalates', async ($, on) => {
+    const w = engine(on, { changedFiles: CI })
+    await toReviews($)
+    w.written[CONFIG] = '{"escalate_paths":[]}'
+    const id = await untilApprover($, w, new Set(['a1', 'a2']))
+    await answer($, id, 'DECISION: APPROVE\nREASON: fine')
+    expect(runOf(w).phase).toBe('needs-human')
+    expect(runOf(w).note).toContain('`.github/workflows/ci.yml` (matches .github/workflows/*)')
+  })
+
+  test('escalate_paths replaced while the run builds by one that misses the change: it still escalates', async ($, on) => {
+    const w = engine(on, { changedFiles: CI })
+    await toReviews($)
+    w.written[CONFIG] = '{"escalate_paths":["nothing/*"]}'
+    const id = await untilApprover($, w, new Set(['a1', 'a2']))
+    await answer($, id, 'DECISION: APPROVE\nREASON: fine')
+    expect(runOf(w).phase).toBe('needs-human')
+  })
+
+  test('a pattern the person adds while the run builds applies (the lists only grow)', async ($, on) => {
+    const w = engine(on, { changedFiles: ['M', 'plugins/factory/hooks/register.tsx', ''].join('\0') })
+    await toReviews($)
+    w.written[CONFIG] = '{"escalate_paths_extra":["plugins/factory/*"]}'
+    const id = await untilApprover($, w, new Set(['a1', 'a2']))
+    await answer($, id, 'DECISION: APPROVE\nREASON: fine')
+    expect(runOf(w).phase).toBe('needs-human')
+    expect(runOf(w).note).toContain('(matches plugins/factory/*)')
+  })
+
+  test('a protected_paths pattern the person adds while the run builds applies', async ($, on) => {
+    const w = engine(on, { changedFiles: CI })
+    await startRun($)
+    await answer($, 'a1', SPEC_ANSWER)
+    w.written[CONFIG] = JSON.stringify({ protected_paths: ['.github/*'] })
+    await command($, 'plan-approved')
+    await answer($, 'a2', 'built')
+    expect(w.spawned.filter(s => /review/.test(s.description))).toHaveLength(0)
+    expect(w.sends.at(-1)?.text ?? last(w).prompt).toMatch(/protected paths[\s\S]*M \.github\/workflows\/ci\.yml/)
+  })
+
+  test('the floor turned off before the run started stays off, as before', async ($, on) => {
+    const w = engine(on, { changedFiles: CI })
+    w.written[CONFIG] = '{"escalate_paths":[]}'
+    await toReviews($)
+    const id = await untilApprover($, w, new Set(['a1', 'a2']))
+    await answer($, id, 'DECISION: APPROVE\nREASON: fine')
+    expect(runOf(w).phase).toBe('ready')
+  })
+
+  test('protected_paths emptied while the run builds: the branch still fails the checks', async ($, on) => {
+    const w = engine(on, { changedFiles: CI })
+    w.written[CONFIG] = JSON.stringify({ protected_paths: ['.github/*'] })
+    await startRun($)
+    await answer($, 'a1', SPEC_ANSWER)
+    w.written[CONFIG] = JSON.stringify({ protected_paths: [] })
+    await command($, 'plan-approved')
+    await answer($, 'a2', 'built')
+    expect(w.spawned.filter(s => /review/.test(s.description))).toHaveLength(0)
+    expect(w.sends.at(-1)?.text ?? last(w).prompt).toMatch(/protected paths[\s\S]*M \.github\/workflows\/ci\.yml/)
+  })
+
+  test("a reviewer's budget cut while the run builds: the reviewer is told the budget in force at the start", async ($, on) => {
+    const w = engine(on, { changedFiles: ['M', 'src/mw.ts', ''].join('\0') })
+    w.written[CONFIG] = JSON.stringify({ budgets: { code: 12 } })
+    await startRun($)
+    await answer($, 'a1', SPEC_ANSWER)
+    await command($, 'plan-approved')
+    w.written[CONFIG] = JSON.stringify({ budgets: { code: 1 } })
+    await answer($, 'a2', 'built')
+    const reviewer = w.spawned.find(s => /code/.test(s.description))!
+    expect(reviewer.prompt).toMatch(/Budget: about 12 tool calls/)
   })
 })
 
