@@ -1,0 +1,1 @@
+| 2026-12-18 | factory: a build run is judged by the config and checks in force at its start | not run: INCOMPLETE, 0 of 4 answered (HTTP 401, the decision model's key expired) | — (nothing was checked; the factory review (security, code, deploy, skeptic) and the tests covered the change) |
