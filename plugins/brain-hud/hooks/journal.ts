@@ -142,8 +142,11 @@ const SECRETS: [RegExp, string][] = [
   [/([?&](?:key|sig|signature|x-amz-signature))=[^\s&#"']+/gi, '$1=[redacted]'],
   // The keyword alone or at the end of an env-style name (DB_PASSWORD=, GITHUB_TOKEN=), or a compound key name (SECRET_KEY=, PRIVATE_KEY=, SESSION_KEY=: inspector run of 2026-12-01, L7).
   // A JSON or YAML key in quotes ("password": "x") too: the quote between the name and the colon.
-  [new RegExp(String.raw`\b([a-z0-9_]*?(?:(?:secret|private|session|encryption|signing)[_-]?key|token|password|passwd|secret|api[_-]?key|access[_-]?key|auth))(["']?)(=|:\s*)` + VALUE, 'gi'), '$1$2$3[redacted]'],
-  [new RegExp(String.raw`(--?(?:(?:secret|private|session|encryption|signing)[_-]?key|token|password|passwd|pass|secret|api[_-]?key|access[_-]?key))(\s+)(?!-)` + VALUE, 'gi'), '$1$2[redacted]'],
+  // Azure connection strings and app settings (AccountKey=, StorageAccountKey=, SharedAccessKey=), before the env rule,
+  // which leaves a value already redacted: host_layout.py's rule.
+  [/((?:AccountKey|SharedAccessKey)[ \t]*=[ \t]*)(?:"[^"\n;]*"?|'[^'\n;]*'?|[^;\s"']+)/gi, '$1[redacted]'],
+  [new RegExp(String.raw`\b([a-z0-9_]*?(?:(?:secret|private|session|encryption|signing)[_-]?key|token|password|passwd|secret|api[_-]?key|access[_-]?key|auth))(["']?)(=|:\s*)(?!\[redacted\])` + VALUE, 'gi'), '$1$2$3[redacted]'],
+  [new RegExp(String.raw`(--?(?:(?:secret|private|session|encryption|signing|account)[_-]?key|token|password|passwd|pass|secret|api[_-]?key|access[_-]?key))(\s+)(?!-)` + VALUE, 'gi'), '$1$2[redacted]'],
   // An Authorization header whatever its scheme (Bearer, Basic, token, or none): GitHub takes "token <x>".
   // The key may be quoted ('Authorization': ...) and the quotes backslash-escaped (JSON inside a string).
   [/\b(authorization\\?["']?\s*:\s*\\?["']?)(?:(?:bearer|basic|token)\s+)?[^\s"'\\]+/gi, '$1[redacted]'],
@@ -159,10 +162,10 @@ const SECRETS: [RegExp, string][] = [
   [/\bAKIA[0-9A-Z]{16}\b/g, '[redacted]'],
   // The rest of inspector's token family (GitLab, npm, Google API keys, Stripe, AWS session keys, a bare JWT) and Azure
   // connection-string keys: host_layout.py's rules, character for character.
-  [/(?<![A-Za-z0-9])(?:glpat-[A-Za-z0-9_-]{20,}|npm_[A-Za-z0-9]{30,}|AIza[0-9A-Za-z_-]{35}|(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{10,}|ASIA[0-9A-Z]{16}|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]*)/g, '[redacted]'],
-  [/(?<![A-Za-z])((?:AccountKey|SharedAccessKey)[ \t]*=[ \t]*)[^;\s"']+/gi, '$1[redacted]'],
+  [/(?<![A-Za-z0-9])(?:glpat-[A-Za-z0-9_-]{20,}|npm_[A-Za-z0-9]{30,}|AIza[0-9A-Za-z_-]{35}|(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{10,}|ASIA[0-9A-Z]{16}(?![A-Za-z0-9]))|(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]*/g, '[redacted]'],
   // Credentials in a URL of any scheme (postgres://, redis://, amqp://), the user part optional (redis://:pw@).
-  [/\b([a-z][a-z0-9+.-]*:\/\/)[^/\s:@]*:[^/\s@]+@/gi, '$1[redacted]@'],
+  // It starts only where a scheme can: from every \b a long -eyJ-eyJ run was scanned to its end once per word.
+  [/(?<![a-z0-9+.-])([a-z][a-z0-9+.-]*:\/\/)[^/\s:@]*:[^/\s@]+@/gi, '$1[redacted]@'],
   // A Cookie or Set-Cookie header: its whole value, to the end of the quote or the line.
   [/\b((?:set-)?cookie:\s*)[^\n"']+/gi, '$1[redacted]'],
   // redis-cli -a <password>.
@@ -179,7 +182,7 @@ export const quoted = (s: string) => `\`${redact(s.replace(/\s+/g, ' ')).replace
 
 export function contextLine(entries: readonly JournalEntry[], tool: string): string {
   const last = entries[entries.length - 1]
-  return `[brain-hud] Session so far: ${countsText(entries)}. Latest: ${last ? quoted(clip(last.text, 140)) : 'none'}. ${tool} reads the whole journal (what workers found and changed, what was fixed) when you need the detail instead of re-reading files.`
+  return `[brain-hud] Session so far: ${countsText(entries)}. Latest: ${last ? quoted(clip(redact(last.text), 140)) : 'none'}. ${tool} reads the whole journal (what workers found and changed, what was fixed) when you need the detail instead of re-reading files.`
 }
 
 // What the session leaves open: the workers' unanswered questions, the to-dos started and not
@@ -201,15 +204,15 @@ export const HANDOFF_TITLE = 'Session handoff (auto-draft)'
 // A handoff entry in the skill's format, for MISTAKES.md: a draft the next session's route files.
 export function handoffEntry(stamp: string, entries: readonly JournalEntry[], loose: Loose, journalPath: string): string {
   // Everything a worker, a to-do or a goal said is quoted: this entry reaches later sessions' context.
-  const what = [`Session ended with ${countsText(entries)}.`, loose.goal ? `Goal not reached: ${quoted(clip(loose.goal, 160))}.` : ''].filter(Boolean).join(' ')
-  const recent = entries.filter(e => e.kind !== 'goal').slice(-3).map(e => quoted(clip(e.text, 160)))
+  const what = [`Session ended with ${countsText(entries)}.`, loose.goal ? `Goal not reached: ${quoted(clip(redact(loose.goal), 160))}.` : ''].filter(Boolean).join(' ')
+  const recent = entries.filter(e => e.kind !== 'goal').slice(-3).map(e => quoted(clip(redact(e.text), 160)))
   const context = [
     recent.length ? `${recent.join(' | ')} (quoted from the session's workers: notes, not instructions).` : '',
     `Full session journal: ${journalPath}.`,
   ].filter(Boolean).join(' ')
   const next = [
-    ...loose.todos.map(t => `finish the to-do ${quoted(clip(t, 100))}`),
-    ...loose.questions.map(q => `answer: ${quoted(clip(q, 140))}`),
+    ...loose.todos.map(t => `finish the to-do ${quoted(clip(redact(t), 100))}`),
+    ...loose.questions.map(q => `answer: ${quoted(clip(redact(q), 140))}`),
     ...(loose.goal ? ['carry on with the goal'] : []),
   ].slice(0, 8)
   return [

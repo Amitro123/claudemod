@@ -290,6 +290,19 @@ export default {
       "export AWS session ASIAABCDEFGHIJKLMNOP",
       "ASIAABCDEFGH"
     ]
+,
+    [
+      "set AccountKey=\"RkFLRWtleUZBS0VrZXk=\"; next",
+      "RkFLRWtleUZB"
+    ],
+    [
+      "az webapp config appsettings set --settings StorageAccountKey=RkFLRWtle1x;",
+      "RkFLRWtle1x"
+    ],
+    [
+      "az storage blob list --account-key RkFLRWtle2x --account-name a",
+      "RkFLRWtle2x"
+    ]
   ],
   "keep": [
     "git push -u origin main",
@@ -314,9 +327,30 @@ export default {
     "xnpm_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789",
     "ask_live_demo and task_test_runner",
     "eyJ.short.value",
-    "AIzaShort"
+    "AIzaShort",
+    "REGION_ASIAPACIFICSOUTHEAST1"
   ],
   "after": [
+    [
+      "Endpoint=sb://x/;SharedAccessKeyName=root;SharedAccessKey=RkFLRWtleQ+/b=;EntityPath=q1",
+      [
+        "RkFLRWtleQ"
+      ],
+      [
+        "SharedAccessKeyName=root",
+        ";EntityPath=q1"
+      ]
+    ],
+    [
+      "DefaultEndpointsProtocol=https;AccountName=fakeacct;AccountKey=RkFLRWtleQ==;EndpointSuffix=core.windows.net",
+      [
+        "RkFLRWtleQ"
+      ],
+      [
+        "AccountName=fakeacct",
+        ";EndpointSuffix=core.windows.net"
+      ]
+    ],
     [
       "npm config set -g //registry.npmjs.org/:_authToken mytokenvalue1234 && npm publish",
       [

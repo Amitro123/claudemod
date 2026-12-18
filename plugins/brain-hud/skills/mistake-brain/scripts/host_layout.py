@@ -85,8 +85,12 @@ _SECRETS = [
     # The keyword alone or at the end of an env-style name (DB_PASSWORD=, GITHUB_TOKEN=), or a compound key name (SECRET_KEY=, PRIVATE_KEY=, SESSION_KEY=: inspector run of 2026-12-01, L7, where those leaked into MISTAKES.md): \b can't
     # match after an underscore, so the name's own prefix is part of the match.
     # A JSON or YAML key in quotes ("password": "x") too: the quote between the name and the colon.
-    (re.compile(r"(?i)\b([a-z0-9_]*?(?:(?:secret|private|session|encryption|signing)[_-]?key|token|password|passwd|secret|api[_-]?key|access[_-]?key|auth))([\"']?)(=|:\s*)" + _VALUE), r"\1\2\3[redacted]"),
-    (re.compile(r"(?i)(--?(?:(?:secret|private|session|encryption|signing)[_-]?key|token|password|passwd|pass|secret|api[_-]?key|access[_-]?key))(\s+)(?!-)" + _VALUE), r"\1\2[redacted]"),
+    # Azure connection strings and app settings: AccountKey=, StorageAccountKey=, SharedAccessKey= (not
+    # SharedAccessKeyName), the value quoted or not, to the next ; so the rest of the string stays readable. Before the
+    # env rule below, which would take SharedAccessKey= to the next space; that rule leaves a value already redacted.
+    (re.compile(r"""(?i)((?:AccountKey|SharedAccessKey)[ \t]*=[ \t]*)(?:"[^"\n;]*"?|'[^'\n;]*'?|[^;\s"']+)"""), r"\1[redacted]"),
+    (re.compile(r"(?i)\b([a-z0-9_]*?(?:(?:secret|private|session|encryption|signing)[_-]?key|token|password|passwd|secret|api[_-]?key|access[_-]?key|auth))([\"']?)(=|:\s*)(?!\[redacted\])" + _VALUE), r"\1\2\3[redacted]"),
+    (re.compile(r"(?i)(--?(?:(?:secret|private|session|encryption|signing|account)[_-]?key|token|password|passwd|pass|secret|api[_-]?key|access[_-]?key))(\s+)(?!-)" + _VALUE), r"\1\2[redacted]"),
     # An Authorization header whatever its scheme (Bearer, Basic, token, or none): GitHub takes "token <x>".
     # The key may be quoted ('Authorization': ...) and the quotes backslash-escaped (JSON inside a string).
     (re.compile(r"""(?i)\b(authorization\\?["']?\s*:\s*\\?["']?)(?:(?:bearer|basic|token)\s+)?[^\s"'\\]+"""), r"\1[redacted]"),
@@ -102,14 +106,16 @@ _SECRETS = [
     (re.compile(r"\bsk-[A-Za-z0-9_-]{16,}"), "[redacted]"),
     (re.compile(r"\bAKIA[0-9A-Z]{16}\b"), "[redacted]"),
     # The rest of inspector's token family (decide.py TOKEN_RE): GitLab, npm, Google API keys, Stripe, AWS session keys,
-    # a bare JWT (inspector run of 2026-12-12, L16). A letter or digit before one is part of a longer word.
+    # a bare JWT (inspector run of 2026-12-12, L16). A letter or digit before one is part of a longer word, and one after
+    # an ASIA key (REGION_ASIAPACIFICSOUTHEAST1). A JWT also needs no - or _ before it: with one, each eyJ of a long
+    # -eyJ-eyJ run started a scan to the run's end, quadratic (factory review of this change, F2).
     (re.compile(r"(?<![A-Za-z0-9])(?:glpat-[A-Za-z0-9_-]{20,}|npm_[A-Za-z0-9]{30,}|AIza[0-9A-Za-z_-]{35}|"
-                r"(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{10,}|ASIA[0-9A-Z]{16}|"
-                r"eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]*)"), "[redacted]"),
-    # Azure connection strings: AccountKey=...; and SharedAccessKey=...; (not SharedAccessKeyName). Base64 keeps its =.
-    (re.compile(r"""(?i)(?<![A-Za-z])((?:AccountKey|SharedAccessKey)[ \t]*=[ \t]*)[^;\s"']+"""), r"\1[redacted]"),
+                r"(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{10,}|ASIA[0-9A-Z]{16}(?![A-Za-z0-9]))|"
+                r"(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]*"), "[redacted]"),
     # Credentials in a URL of any scheme (postgres://, redis://, amqp://), the user part optional (redis://:pw@).
-    (re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://)[^/\s:@]*:[^/\s@]+@"), r"\1[redacted]@"),
+    # It starts only where a scheme can (inspector's URL_USERINFO_RE): from every \b, a long -eyJ-eyJ run was scanned
+    # to its end once per word, quadratic (factory review of the 2026-12-18 shapes, found timing their rows).
+    (re.compile(r"(?i)(?<![a-z0-9+.-])([a-z][a-z0-9+.-]*://)[^/\s:@]*:[^/\s@]+@"), r"\1[redacted]@"),
     # A Cookie or Set-Cookie header: its whole value, to the end of the quote or the line.
     (re.compile(r"(?i)\b((?:set-)?cookie:\s*)[^\n\"']+"), r"\1[redacted]"),
     # redis-cli -a <password>.
