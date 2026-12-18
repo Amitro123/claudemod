@@ -253,6 +253,42 @@ export default {
     [
       "sign --private-key pkflag9v4l now",
       "pkflag9v4l"
+    ],
+    [
+      "git clone https://x glpat-ABCDEFGHIJKLMNOPQRST12 failed",
+      "glpat-ABCDEFGH"
+    ],
+    [
+      "echo npm_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 > .npmrc",
+      "npm_ABCDEFGH"
+    ],
+    [
+      "maps AIzaSyFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKE1 quota",
+      "AIzaSyFAKE"
+    ],
+    [
+      "response held eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJmYWtlLXVzZXIifQ.ZmFrZXNpZ25hdHVyZWZha2VzaWc in the body",
+      "ZmFrZXNpZ25h"
+    ],
+    [
+      "DefaultEndpointsProtocol=https;AccountName=fakeacct;AccountKey=RkFLRWtleUZBS0VrZXk=;EndpointSuffix=core.windows.net",
+      "RkFLRWtle"
+    ],
+    [
+      "Endpoint=sb://x.servicebus.windows.net/;SharedAccessKeyName=root;SharedAccessKey=RkFLRWtleQ+/b=",
+      "RkFLRWtleQ"
+    ],
+    [
+      "stripe charge with sk_live_FAKEFAKEFAKE12 failed",
+      "sk_live_FAKE"
+    ],
+    [
+      "rk_test_FAKEFAKEFAKE34 in the log",
+      "rk_test_FAKE"
+    ],
+    [
+      "export AWS session ASIAABCDEFGHIJKLMNOP",
+      "ASIAABCDEFGH"
     ]
   ],
   "keep": [
@@ -272,7 +308,13 @@ export default {
     "curl -u alice",
     "PRIMARY_KEY=id SORT_KEY=createdAt",
     "CACHE_KEY=users:all",
-    "git push origin feature/secret-keys"
+    "git push origin feature/secret-keys",
+    "SharedAccessKeyName=RootManageSharedAccessKey;Endpoint=sb://x/",
+    "rm -rf node_modules npm_cache",
+    "xnpm_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789",
+    "ask_live_demo and task_test_runner",
+    "eyJ.short.value",
+    "AIzaShort"
   ],
   "after": [
     [

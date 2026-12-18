@@ -157,6 +157,10 @@ const SECRETS: [RegExp, string][] = [
   [/\b(gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})/g, '[redacted]'],
   [/\bsk-[A-Za-z0-9_-]{16,}/g, '[redacted]'],
   [/\bAKIA[0-9A-Z]{16}\b/g, '[redacted]'],
+  // The rest of inspector's token family (GitLab, npm, Google API keys, Stripe, AWS session keys, a bare JWT) and Azure
+  // connection-string keys: host_layout.py's rules, character for character.
+  [/(?<![A-Za-z0-9])(?:glpat-[A-Za-z0-9_-]{20,}|npm_[A-Za-z0-9]{30,}|AIza[0-9A-Za-z_-]{35}|(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{10,}|ASIA[0-9A-Z]{16}|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]*)/g, '[redacted]'],
+  [/(?<![A-Za-z])((?:AccountKey|SharedAccessKey)[ \t]*=[ \t]*)[^;\s"']+/gi, '$1[redacted]'],
   // Credentials in a URL of any scheme (postgres://, redis://, amqp://), the user part optional (redis://:pw@).
   [/\b([a-z][a-z0-9+.-]*:\/\/)[^/\s:@]*:[^/\s@]+@/gi, '$1[redacted]@'],
   // A Cookie or Set-Cookie header: its whole value, to the end of the quote or the line.

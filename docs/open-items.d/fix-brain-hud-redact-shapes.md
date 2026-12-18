@@ -1,0 +1,3 @@
+## Planned, not built
+
+| | retro's `mask()` has inspector's token family but none of its contextual rules: `DB_PASSWORD=x`, `postgres://a:pw@h`, `--password x`, `"api_key": "x"`, `?token=x`, `_authToken=x`, `aws configure set … x` and Azure `AccountKey=` all pass through (probe of 2026-12-18, while fixing brain-hud's shapes); retro's board floor (`board.py` `SECRET_RE`) also lacks `npm_`, `AIza`, `ASIA`, `sk_live_` | `plugins/retro/skills/distill/scripts/transcript.py` (`mask`), `plugins/retro/skills/board/scripts/board.py:41` (copy in auditor) | A distilled skill or a board row can carry such a value into a file the person keeps | Port inspector's `mask_secrets` rules with their ReDoS rows (`test_decide_scrub.py`) into retro, as its own PR |

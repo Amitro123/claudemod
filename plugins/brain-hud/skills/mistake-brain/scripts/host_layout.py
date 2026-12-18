@@ -101,6 +101,13 @@ _SECRETS = [
     (re.compile(r"\b(gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})"), "[redacted]"),
     (re.compile(r"\bsk-[A-Za-z0-9_-]{16,}"), "[redacted]"),
     (re.compile(r"\bAKIA[0-9A-Z]{16}\b"), "[redacted]"),
+    # The rest of inspector's token family (decide.py TOKEN_RE): GitLab, npm, Google API keys, Stripe, AWS session keys,
+    # a bare JWT (inspector run of 2026-12-12, L16). A letter or digit before one is part of a longer word.
+    (re.compile(r"(?<![A-Za-z0-9])(?:glpat-[A-Za-z0-9_-]{20,}|npm_[A-Za-z0-9]{30,}|AIza[0-9A-Za-z_-]{35}|"
+                r"(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{10,}|ASIA[0-9A-Z]{16}|"
+                r"eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]*)"), "[redacted]"),
+    # Azure connection strings: AccountKey=...; and SharedAccessKey=...; (not SharedAccessKeyName). Base64 keeps its =.
+    (re.compile(r"""(?i)(?<![A-Za-z])((?:AccountKey|SharedAccessKey)[ \t]*=[ \t]*)[^;\s"']+"""), r"\1[redacted]"),
     # Credentials in a URL of any scheme (postgres://, redis://, amqp://), the user part optional (redis://:pw@).
     (re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://)[^/\s:@]*:[^/\s@]+@"), r"\1[redacted]@"),
     # A Cookie or Set-Cookie header: its whole value, to the end of the quote or the line.
