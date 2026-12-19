@@ -1,0 +1,1 @@
+| 2026-12-18 | retro agent-audit: running agents, own writes, total budget (#290) | not run: INCOMPLETE, 0 of 4 answered (HTTP 401, the decision model's key expired) | — (nothing was checked; failing-first table tests and the suites covered the change) |
