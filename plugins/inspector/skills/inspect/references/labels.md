@@ -28,7 +28,7 @@ A claim whose truth depends on host or runtime behaviour not observed in this se
 - `opt-in`: needs a flag or setting that is off by default.
 - `unknown`: not traced.
 
-`reach_when` (optional): short text for `conditional` and `opt-in` (`format drift`, `flag defaults off`). A bug that only fires when a model's output format drifts is `conditional`, never `default-on`. A missing `reach` is shown as `unknown`.
+`reach_when` (optional): short text for `conditional` and `opt-in` (`format drift`, `flag defaults off`). A bug that only fires when a model's output format drifts is `conditional`, never `default-on`. A `default-on` lead with a `reach_when` is set to `conditional` by `merge_cards.py` (logged under Labels normalized; `lint_leads.py` L3 warns on it before the merge). A missing `reach` is shown as `unknown`.
 
 ## Traced claims only
 

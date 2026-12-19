@@ -59,6 +59,9 @@ At most 25 tool calls per case. At call 20 of a case stop investigating it and w
    the case number of the card path) and give each lead it reproduces `probe_file`. The file holds
    its own copy of the code it runs; it reads no `.env` or credential and changes nothing outside a
    private temp folder (`mktemp -d`, never a shared path such as `/tmp/<name>`). Keep the one-line `probe` too. No runnable probe, no `probe_file`.
+   A `reproduced` lead also names, in `probe_input_source`, the caller path from the entry point (the CLI
+   command, hook or tool that reaches the function, through which calls). A function that fails alone is not
+   yet a bug: if every caller fails earlier or never passes that input, the fix changes nothing (issue #292).
 
 Levels: `reproduced` (you ran it and saw it fail), `read` (you traced it in the code), `blame`
 (blame says so, you didn't confirm), `inferred` (a message says so), `unknown`.

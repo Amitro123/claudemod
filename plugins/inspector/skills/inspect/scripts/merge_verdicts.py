@@ -278,6 +278,13 @@ def merge(leads: list[dict], verdicts: list[dict], probe_only: list[str] | None 
         if fixed:
             norm = {"where": lead.get("where"), **fixed}
             probe_only += [f"corrected label normalized: {n}" for n in leadsio.normalize_labels(norm, "verifier")]
+            when = str(corrected.get("reach_when") or m.get("reach_when") or "").strip()
+            if "reach" in fixed and norm["reach"].split(":")[0] == "default-on" and when:
+                # The corrected reach onto a lead that names a condition (the review of #294, F3): normalized from the
+                # verifier's own text, so verifier_reach_as_written keeps what it wrote.
+                pair = {"where": lead.get("where"), "reach": fixed["reach"], "reach_when": when}
+                probe_only += [f"corrected label normalized: {n}" for n in leadsio.normalize_labels(pair, "verifier")]
+                norm["reach"], norm["reach_as_written"] = pair["reach"], pair["reach_as_written"]
             for k in fixed:
                 corrected[k] = norm[k]
                 if norm.get(f"{k}_as_written"):
@@ -291,6 +298,19 @@ def merge(leads: list[dict], verdicts: list[dict], probe_only: list[str] | None 
                 m.setdefault(f"original_{k}", m.get(k))
                 changed = True
             m[k] = val
+        # The pair a correction can leave: default-on with a reach_when, whether the verifier corrected the reach onto
+        # a lead that names a condition or added the condition to a default-on lead (the review of #294, F3).
+        final = {"where": m.get("where"), "reach": m.get("reach"), "reach_when": m.get("reach_when")}
+        if str(corrected.get("reach_when") or "").strip() and "reach" not in fixed and isinstance(final["reach"], str) \
+                and final["reach"].split(":")[0].strip().lower() == "default-on":
+            # The verifier added a condition to a default-on lead and left its reach: the lead's own reach is what was
+            # written (reach_as_written), not the verifier's. A lead no correction touched is left as it came.
+            probe_only += [f"corrected label normalized: {n}" for n in leadsio.normalize_labels(final, "verifier")]
+            if final["reach"] != m.get("reach"):
+                m.setdefault("original_reach", m.get("reach"))
+                m.setdefault("reach_as_written", final.get("reach_as_written"))
+                m["reach"] = final["reach"]
+                changed = True
         relabelled += changed
         have = as_list(m.get("not_verified"))
         basis_note = {PROBE_ONLY_BASIS: [PROBE_ONLY], NOT_RECORDED_BASIS: [NOT_RECORDED]}.get(m.get("verdict_basis"), [])

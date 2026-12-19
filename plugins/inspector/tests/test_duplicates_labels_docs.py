@@ -7,6 +7,8 @@ import json
 import sys
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).parent.parent / "skills" / "inspect" / "scripts"))
 sys.path.insert(0, str(Path(__file__).parent))
 
@@ -130,6 +132,41 @@ def test_labels_outside_the_allowed_values_are_normalized_and_what_was_written_i
     assert (c["reach"], c["reach_when"]) == ("conditional", "only on Windows") and "reach_as_written" not in c
     assert "per category: broken-flow: 1, other: 2" in out and "labels normalized: 3" in out
     assert "## Labels normalized" in log and "'hygiene'" in log
+
+
+def test_default_on_with_a_reach_when_becomes_conditional_and_is_logged(tmp_path, monkeypatch, capsys) -> None:
+    """Issue #292: on a live run 3 of 18 leads carried `reach: default-on` and a `reach_when` condition, which
+    references/labels.md calls conditional. The merge warned (L3) and left the count per reach wrong."""
+    _, leads, log, _, out = merge(tmp_path, monkeypatch, capsys, [
+        lead("a.py:1", A1, reach="default-on", reach_when="only when git prints a non-UTF-8 path")], [])
+    (a,) = leads
+    assert (a["reach"], a["reach_as_written"], a["reach_when"]) == ("conditional", "default-on", "only when git prints a non-UTF-8 path")
+    assert "labels normalized: 1" in out and "per reach: conditional: 1" in out
+    assert "| L3 |" not in out                                              # the merge repaired what it used to warn on
+    assert "## Labels normalized" in log and "reach default-on with reach_when" in log
+
+
+# Neighbours of the rule "a named condition makes it conditional": the label's other spellings, an empty condition,
+# and the reaches the rule does not touch.
+REACH_CASES = [
+    ("default-on with a tail", {"reach": "default-on: every run", "reach_when": "on Windows"}, "conditional", True),
+    ("another spelling of default-on", {"reach": "Default_On", "reach_when": "on Windows"}, "conditional", True),
+    ("an empty reach_when", {"reach": "default-on", "reach_when": ""}, "default-on", False),
+    ("a blank reach_when", {"reach": "default-on", "reach_when": "  "}, "default-on", False),
+    ("no reach_when at all", {"reach": "default-on"}, "default-on", False),
+    ("opt-in keeps its condition", {"reach": "opt-in", "reach_when": "flag defaults off"}, "opt-in", False),
+    ("conditional is already right", {"reach": "conditional", "reach_when": "on Windows"}, "conditional", False),
+]
+
+
+@pytest.mark.parametrize("name,labels,reach,noted", REACH_CASES, ids=[c[0] for c in REACH_CASES])
+def test_a_reach_when_makes_default_on_conditional_and_nothing_else(name, labels, reach, noted) -> None:
+    x = {"where": "a.py:1", "what": "w", **labels}
+    notes = leadsio.normalize_labels(x)
+    assert x["reach"] == reach and bool(notes) == noted
+    assert ("reach_as_written" in x) == noted and x.get("reach_when") == labels.get("reach_when")
+    if noted:
+        assert x["reach_as_written"] == labels["reach"], "the original text, as written (review of #294, F4)"
 
 
 def test_a_missing_label_stays_missing() -> None:

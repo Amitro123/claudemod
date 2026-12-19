@@ -31,7 +31,8 @@ backslash escape (a regex class like backslash-s written with one backslash) get
 kept as `<name>.orig` and named in the log. A lead's saved probe (`probe_file`, a file under `<run>/probes/`, the run
 being the folder above `--cards`) is checked: a missing file, a path outside `probes/`, a missing field, a `leads` list
 without this lead or a `ref` other than evidence.json's goes to `probe_file_problems` and the log; the lead is kept at its
-level. `category` and `reach` outside the values references/labels.md allows are normalized (leadsio.normalize_labels) and logged.
+level. `category` and `reach` outside the values references/labels.md allows are normalized (leadsio.normalize_labels) and logged;
+so is `reach: default-on` with a `reach_when`, which becomes `conditional`.
 `--dedupe-model [MODEL]` (opt-in; the leads' `where`, `what` and `impact` of each logged pair go to OpenRouter): asks a decision
 model, in one request, whether each possible-duplicate pair is the same defect, and merges a pair at or over `--dedupe-cut`
 (0.75) exactly as an exact duplicate is merged: the stronger lead is kept, the other's `where` goes to `merged_from`, its

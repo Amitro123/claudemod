@@ -89,7 +89,7 @@ def rule_l3(s: dict) -> list[Finding]:
         return []
     when = text(s.get("reach_when"))
     if when:
-        return [("L3", "warn", f"reach default-on but reach_when is set ('{when[:40]}'); that is conditional")]
+        return [("L3", "warn", f"reach default-on but reach_when is set ('{when[:40]}'); that is conditional, and the merge sets it so")]
     m = DRIFT_RE.search(text(s.get("what")))
     if m:
         return [("L3", "warn", f"reach default-on but the lead mentions '{m.group(0)}'; that is conditional")]

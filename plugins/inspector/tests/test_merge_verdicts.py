@@ -369,3 +369,48 @@ def test_unreadable_plan_is_not_read_as_no_plan(tmp_path, capsys, monkeypatch):
     monkeypatch.setattr("builtins.open", fake)
     code, wrote, err = _merge(run, capsys)
     assert code == 2 and not wrote and "denied" in err
+
+
+# The review of #294 (F3): a verifier's correction must not leave the pair default-on + reach_when, which the merge's
+# normalization removes from the leads. Rows: the reach corrected to default-on on a lead that names a condition (the
+# finding); a condition added to a default-on lead; both corrected at once; another spelling with a tail; then the
+# corrections that must stay as they are: default-on with no condition anywhere, a blank condition, conditional.
+CORRECTION_CASES = [
+    ("reach corrected onto a lead with a condition", {"reach": "conditional", "reach_when": "on Windows"},
+     {"reach": "default-on"}, "conditional", True),
+    ("condition added to a default-on lead", {"reach": "default-on"}, {"reach_when": "only with --deep"}, "conditional", True),
+    ("both corrected at once", {"reach": "opt-in"}, {"reach": "default-on", "reach_when": "on Windows"}, "conditional", True),
+    ("another spelling with a tail", {"reach": "conditional", "reach_when": "on Windows"},
+     {"reach": "Default_On: every run"}, "conditional", True),
+    ("default-on with no condition anywhere", {"reach": "conditional"}, {"reach": "default-on"}, "default-on", False),
+    ("a blank condition", {"reach": "conditional", "reach_when": "  "}, {"reach": "default-on"}, "default-on", False),
+    ("corrected to conditional", {"reach": "default-on", "reach_when": "on Windows"}, {"reach": "conditional"}, "conditional", False),
+]
+
+
+@pytest.mark.parametrize("name,labels,corrected,reach,noted", CORRECTION_CASES, ids=[c[0] for c in CORRECTION_CASES])
+def test_a_verifiers_correction_cannot_leave_default_on_with_a_condition(tmp_path, capsys, name, labels, corrected, reach, noted):
+    code, m, err = run(tmp_path, capsys, [{"where": "a.py:1", "what": "w", "category": "hardening", **labels}],
+                       [verdict("a.py:1", corrected=corrected)])
+    assert code == 0 and m[0]["reach"] == reach, name
+    assert ("corrected label normalized" in err and "set to conditional" in err) == noted, (name, err)
+    if noted and "reach" in corrected:
+        assert m[0]["verifier_reach_as_written"] == corrected["reach"], name
+    elif noted:
+        assert m[0]["reach_as_written"] == labels["reach"] and "verifier_reach_as_written" not in m[0], name
+
+
+# Round 2 of the review of #294. F2: a lead no reach correction touched is left as it came, though it holds the pair
+# (a leads file merge_cards never normalized, edited by hand). F3: a verifier's reach that is no label still moves its
+# sentence into reach_when, as before round 1.
+@pytest.mark.parametrize("corrected,why", [({}, "no correction"), ({"category": "broken-flow"}, "a category correction only")])
+def test_a_lead_no_reach_correction_touched_is_left_as_it_came(tmp_path, capsys, corrected, why):
+    code, m, err = run(tmp_path, capsys, [lead("a.py:1", reach_when="on Windows")], [verdict("a.py:1", corrected=corrected)])
+    assert code == 0 and m[0]["reach"] == "default-on" and "original_reach" not in m[0], why
+
+
+def test_a_verifiers_sentence_for_reach_still_becomes_the_condition(tmp_path, capsys):
+    code, m, err = run(tmp_path, capsys, [lead("a.py:1", reach="conditional", reach_when="on Windows")],
+                       [verdict("a.py:1", corrected={"reach": "only when the cache is cold"})])
+    assert code == 0 and m[0]["reach"] == "unknown" and m[0]["reach_when"] == "only when the cache is cold"
+    assert m[0]["verifier_reach_as_written"] == "only when the cache is cold"

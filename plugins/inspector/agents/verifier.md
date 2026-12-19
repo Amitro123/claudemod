@@ -34,6 +34,18 @@ For each lead, work out for yourself first: read the code at the ref and write y
 Only afterwards read the investigator's probe and notes, and compare. If you read theirs first, you
 re-run their reasoning instead of checking it.
 
+A lead that fails when its function is called alone is checked through its entry point: run the lead's
+input through the CLI command, hook or tool that reaches the function. If every caller fails earlier or
+never passes that input, the proposed change changes nothing: the lead is NOT REAL (or REAL-LOW, if the
+function's own contract is broken), and the verdict says where the caller stops (issue #292). Before running an entry point, read
+its code path at the ref (the command and what it imports or calls on the way to the function), as you read a saved
+probe: these limits are judged by reading, not enforced, and a temp copy is not a sandbox. Run it only if that read
+shows no credentials, network, installs or writes outside the copy, and then only from a copy of the code at the ref
+in your private folder (`mktemp -d`; `git -C <repo> archive <ref> | tar -x -C <dir>`, then delete any `.env` or
+credentials file the copy holds), with an empty environment: `env -i HOME=<dir> XDG_CONFIG_HOME=<dir> PATH="$PATH" ...`.
+If the read shows it needs any of those, or you can't tell, don't run it: follow the caller path by reading the code at
+the ref, and say in the verdict that the entry point was read, not run.
+
 ## A saved probe
 
 A lead may carry `probe_file`: a script the reader ran, saved in the run folder (`path` is relative
