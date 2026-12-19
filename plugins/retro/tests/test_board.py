@@ -180,6 +180,12 @@ def test_load_board_ignores_confirm_records(tmp_path):
     ("a.b", "Bearer abcdefghijklmnopqrstuvwx", "e", "looks like a secret"),
     ("a.b", "x", "  ", "evidence"),
     ("a.b", "x", f"cat .env -> {TOKEN}", "evidence looks like"),
+    # 2026-12-18: the token families inspector's masker knows and this floor did not (each passed before the change)
+    ("a.b", "npm_" + "Kp" * 18, "e", "looks like a secret"),
+    ("a.b", "AIza" + "Kp" * 17 + "Z", "e", "looks like a secret"),
+    ("a.b", "sk_" + "live_" + "Kp" * 8, "e", "looks like a secret"),
+    ("a.b", "rk_" + "test_" + "Kp" * 8, "e", "looks like a secret"),
+    ("a.b", "ASIA" + "KPZX" * 4, "e", "looks like a secret"),
 ])
 def test_refusals(tmp_path, key, value, evidence, why):
     with pytest.raises(ValueError, match=why):
@@ -554,3 +560,10 @@ def test_ids_stay_unique_past_a_line_that_will_not_parse(tmp_path):
     B.add(f, "a.c", "2", "w", "e")
     ids = [json.loads(ln)["id"] for ln in f.read_text().splitlines() if ln.startswith('{"type": "fact"')]
     assert len(ids) == len(set(ids)) == 2
+
+
+@pytest.mark.parametrize("value", ["npm_install", "npm_config_cache", "AIzaShort", "sk_" + "live_ab", "ASIA-pacific",
+                                   "task_test_runner_x1"])
+def test_short_or_plain_words_near_a_token_family_are_kept(tmp_path, value):
+    # controls for the 2026-12-18 families: under the length, or a letter before the prefix
+    B.add(tmp_path / "b.jsonl", "a.b", value, "a", "e")

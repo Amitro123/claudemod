@@ -589,6 +589,56 @@ HOME_RE = re.compile(r"(?i)((?<![\w/])(?:[A-Z]:[\\/]Users[\\/]|/mnt/[a-z]/Users/
                      r"|\\\\wsl(?:\$|\.localhost)\\[^\\\s]+\\home\\)"
                      r"(" + _HOME_NAME + r"(?: " + _HOME_NAME + r"){1,2}(?=[\\/])|" + _HOME_NAME + r")")
 
+# Inspector's contextual rules (decide.py, mask_secrets), copied verbatim: an env assignment, a connection URL, a
+# password flag, a JSON secret member, a query secret, npm and AWS config, Azure keys. retro had only the token
+# shapes, so `DB_PASSWORD=x` and the rest passed through (2026-12-18 probe). test_mask_secrets.py holds the copies equal.
+# https://user:password@host (the password is the secret; a token alone as the user is caught by TOKEN_RE).
+URL_USERINFO_RE = re.compile(r"""(?<![A-Za-z0-9+.-])([A-Za-z][A-Za-z0-9+.-]*://)[^\s/:@"']*:[^\s/@"']*@""")
+# A secret in a query string or a form field: ?key=, &sig= (an Azure SAS signature), ?token=, ?access_token= ...
+QUERY_SECRET_RE = re.compile(r"""(?i)([?&;](?:api[_-]?key|key|sig|signature|token|access_token|client_secret|secret|password|pwd)=)[^\s&"'#]+""")
+# `aws configure set [profile.p.]aws_secret_access_key VALUE` and `aws_secret_access_key = VALUE` / `: VALUE`.
+AWS_SET_RE = re.compile(r"""(?i)(\bconfigure[ \t]+set[ \t]+(?:[\w.-]*\.)?aws_(?:secret_access_key|session_token)[ \t]+)(?:"[^"\n]*"|'[^'\n]*'|[^\s"']+)""")
+AWS_ASSIGN_RE = re.compile(r"""(?i)(\baws_(?:secret_access_key|session_token)[ \t]*[=:][ \t]*)["']?[^\s"']+""")
+# `npm config set //registry/:_authToken VALUE` and the .npmrc line `//registry/:_authToken=VALUE` (also _auth, _password).
+NPM_AUTH_RE = re.compile(r"""(:_(?:authToken|auth|password)(?:[ \t]+|[ \t]*=[ \t]*))["']?[^\s"']+""")
+# An upper-case environment assignment whose name ends in TOKEN, SECRET, PASSWORD, API_KEY ...: `export GITHUB_TOKEN=x`.
+# A compound key name too (SECRET_KEY, SESSION_KEY, ENCRYPTION_KEY, SIGNING_KEY: lead L7 of 2026-12-01, swept); a bare
+# _KEY (PRIMARY_KEY, SORT_KEY) is not a secret and stays.
+# The name is at most 60 characters before the keyword and starts at a word edge, so the scan stays linear.
+# The value is a quoted string (either quote, optionally backslash-escaped as inside JSON text) or a run of non-space
+# characters. A quote cut off by a limit runs to the end of its line. Each alternative starts with a different character
+# and the quoted ones look at one character at a time, so each text has one way to match.
+ENV_SECRET_RE = re.compile(r"""(?<![A-Za-z0-9_])([A-Z0-9_]{0,60}(?:TOKEN|SECRET|PASSWORD|PASSWD|API_KEY|APIKEY|PRIVATE_KEY|SECRET_ACCESS_KEY|(?:SECRET|SESSION|ENCRYPTION|SIGNING)_?KEY)=)"""
+                           r"""(?:\\?"[^"\n]*(?:"|(?=\n)|\Z)|\\?'[^'\n]*(?:'|(?=\n)|\Z)|[^\s"']+)""")
+# A flag whose name holds password, passwd, passphrase, secret, token or api-key (`--password`, `--db-password`,
+# `--client-secret`, `--api-key`, `--secret=`), or is exactly `--pass`, and that is followed by `=` or by a space and a
+# value that does not start with a hyphen (`--password --verbose` has no value). The value is one shell word: segments
+# of "..." (a backslash escapes the next character), '...' (no escapes: `'it'\''s'` is three segments and a backslash
+# pair), a backslash pair or plain characters, joined without a space; inside JSON text (`\"a b\"`) the escaped quotes
+# open and close it. A quote cut off by a limit runs to the end of its line.
+# Names that are not followed by a value are kept (the next word is a path, a number, a type or a redirect): a suffix
+# -stdin -file -count -length -policy -prompt -name -path -env -type -ttl -expiry -lifetime -limit -max
+# -budget -url -endpoint -dir -manager -header -command -prefix (a hyphen or an underscore before it), `tokenfile`, a prefix no- skip- without- ask- prompt- show- print-
+# list- use-, and `tokens` / `tokenizer` (`--max-tokens 100`). The name is checked in lookaheads over ONE run of
+# [\w-] characters that must start at its beginning, so each run costs a few passes over itself, not one per keyword.
+PASSWORD_FLAG_RE = re.compile(r"""(?i)(?<![\w-])(--(?=(?:[\w-]*(?:password|passwd|passphrase|secret|token(?!s|iz)|api[-_]?key)|pass(?![\w-])))"""
+                              r"""(?!(?:no|skip|without|ask|prompt|show|print|list|use)-)"""
+                              r"""(?![\w-]*(?:[-_](?:stdin|file|count|length|policy|prompt|name|path|env|type|ttl|expiry|lifetime|limit|max|budget|url|endpoint|dir|manager|header|command|prefix)|tokenfile)(?![\w-]))"""
+                              r"""[\w-]*(?:=|[ \t]+(?![-<])))"""
+                              r"""(?:\\"(?:[^\\\n]|\\(?!"))*(?:\\"|(?=\n)|\Z)|"(?:[^"\\\n]|\\(?:[^\n]|(?=\n)|\Z))*(?:"|(?=\n)|\Z)"""
+                              r"""|'[^'\n]*(?:'|(?=\n)|\Z)|\\[^\n]|[^\s"'\\])+""")
+# A JSON (or Python dict) member whose key ends in password, passwd, passphrase, pwd, secret, token, api_key, apikey,
+# secret_key or private_key and whose value is a string, a newline allowed after the colon. Two shapes. Plain text:
+# `"password": "VALUE"`; a backslash inside the value is an ordinary escape (`\"` is a quote in the secret), so the value
+# ends at the bare closing quote. JSON inside a string: `\"password\": \"VALUE\"`, where the quotes carry a backslash; there
+# the value runs to the first quote of its kind and a backslash before it is the escaped closing quote, which ends it too.
+JSON_KEY = r"""[\w.-]{0,60}?(?:password|passwd|passphrase|pwd|secret|token|api[_-]?key|apikey|secret[_-]?key|private[_-]?key)"""
+JSON_SECRET_RE = re.compile(r"""(?i)((?<!\\)["']""" + JSON_KEY + r"""["'][ \t]*:\s*(?P<q>["']))"""
+                            r"""(?:(?!(?P=q))[^\\\n]|\\(?:[^\n]|(?=\n)|\Z))*""")
+JSON_SECRET_ESC_RE = re.compile(r"""(?i)(\\["']""" + JSON_KEY + r"""\\["'][ \t]*:\s*\\?(?P<q>["']))"""
+                                r"""(?:(?!(?P=q))[^\\\n]|\\(?!(?P=q)))*""")
+# Azure connection strings: `AccountKey=...;` and `SharedAccessKey=...;` (not SharedAccessKeyName). Base64 keeps its `=`.
+AZURE_KEY_RE = re.compile(r"""(?i)(?<![A-Za-z])((?:AccountKey|SharedAccessKey)[ \t]*=[ \t]*)[^;\s"']+""")
 
 def mask_data(obj):
     """mask() over every string inside decoded JSON (keys too), structure kept: masking the serialized text
@@ -609,7 +659,8 @@ def mask_data(obj):
 
 def mask(text: str) -> str:
     """Hide values a skill must never carry: private-key blocks, tokens and PAT shapes, Authorization and X-Api-Key headers,
-    curl -u/--user credentials, emails (domain kept), GUIDs, session links, user names in paths. Heuristics: a secret in no known shape is not caught."""
+    curl -u/--user credentials, contextual secrets (an env assignment, a URL password, a
+    password flag, a JSON secret member, a query secret, npm/AWS/Azure config), emails (domain kept), GUIDs, session links, user names in paths. Heuristics: a secret in no known shape is not caught."""
     text = PRIVATE_KEY_RE.sub("[private-key]", text)
     text = TOKEN_RE.sub("[token]", text)
     text = ADO_PAT_RE.sub("[token]", text)
@@ -617,7 +668,17 @@ def mask(text: str) -> str:
     text = ARGV_USER_RE.sub(r"\1[token]", text)
     text = CURL_USER_RE.sub(r"\1[token]", text)
     text = BEARER_RE.sub(r"\1[token]", text)
+    text = URL_USERINFO_RE.sub(r"\1[token]@", text)
+    text = QUERY_SECRET_RE.sub(r"\1[token]", text)
+    text = AWS_SET_RE.sub(r"\1[token]", text)
+    text = AWS_ASSIGN_RE.sub(r"\1[token]", text)
+    text = NPM_AUTH_RE.sub(r"\1[token]", text)
     text = X_API_KEY_RE.sub(r"\1[token]", text)
+    text = PASSWORD_FLAG_RE.sub(r"\1[token]", text)
+    text = JSON_SECRET_RE.sub(r"\1[token]", text)
+    text = JSON_SECRET_ESC_RE.sub(r"\1[token]", text)
+    text = AZURE_KEY_RE.sub(r"\1[token]", text)
+    text = ENV_SECRET_RE.sub(r"\1[token]", text)
     text = EMAIL_RE.sub(lambda m: "[address]@" + m.group(1).lower(), text)
     text = GUID_RE.sub("[guid]", text)
     text = SESSION_URL_RE.sub("[session-link]", text)
