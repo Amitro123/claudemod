@@ -1,1 +1,0 @@
-| 2026-12-17 | factory, inspector: fixes of the 2026-12-15 external review (F1-F4, I1-I3) and of its factory review | not run: INCOMPLETE, 0 of 4 answered (HTTP 401, the decision model's key expired) | — (nothing was checked; the factory review (security, code, skeptic) and the tests covered the change) |
