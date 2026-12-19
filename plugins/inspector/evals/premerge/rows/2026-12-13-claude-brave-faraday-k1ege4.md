@@ -1,1 +1,0 @@
-| 2026-12-13 | factory: every closing marker reads in its Markdown forms | 0 yes (4 of 4 answered; typesafe/jev-1.13, $0.0005; run on 488de0c, rerun on d36c1f9 after the review) | — (nothing flagged in either run; the review found a narrowed separator (a value on the next line) the four questions do not cover) |

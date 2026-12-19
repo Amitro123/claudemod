@@ -4,6 +4,49 @@ Earlier releases are described in the repository README.
 
 ## Unreleased
 
+## 0.29.1 (2026-12-18)
+
+Fail-closed fixes from the 2026-12-15 external review: an APPROVE over open findings goes to the person, the never-commit scans read changes to tracked files, the sync before the PR uses the base's own remote, and the review parser keeps markers in every form and a paired finding's claim.
+
+- Fixed: a reviewer that listed its findings again under a heading with no colon (`## Findings`, `**Findings**`,
+  `FINDINGS`) had each counted twice. Such a heading now starts a section, as `FINDINGS:` does.
+- Fixed: a later section's finding on another line of a file an earlier finding named, with the same severity, was
+  dropped as a repeat. Two places on one file are one finding now only when either names no line or their lines
+  meet (`a.ts:12` and `a.ts:12-14`).
+- Lines are read in every form a reviewer writes (`#L12`, `:L12`, `(12)`, `:12,5`, an en-dash range), and a heading
+  with a note (`## Findings Summary`, `FINDINGS (summary):`) starts a section too. The heading test runs in linear
+  time on a long line.
+- Fixed: every closing marker an agent writes (`UNDERSTOOD`, `NOT CHECKED`, `TESTS`, `CANNOT FIX`, `PROCESS`,
+  `FIXED EARLIER`, `SIZE`, the intake's `INTAKE` and fields) is now read in its Markdown forms too: under a heading
+  (`## NOT CHECKED:`) or bold then colon (`**NOT CHECKED**:`). Before, a reviewer's unverified items in those forms
+  were lost from the PR's "Not verified" list and the kaizen lines, and the run counted the marker as missing.
+- A marker's value written on the next line is still read (as before), a carriage return no longer keeps a TESTS
+  line in the builder's summary, and the run's "missing a marker" stat counts VERDICT missing exactly when no
+  verdict line is read (prose naming `VERDICT:` counted as one).
+- Fixed: at the round limit the approver runs with the last round's blocker and major findings still open, and its
+  APPROVE over them was taken as it stood: the run went to ready, or straight to the PR with `autoPr` on. The factory
+  now holds such an APPROVE for the person, with the count and the files (the findings' words stay in the run's
+  record, `open-findings`, with the approver's own reason: the reason is posted on the run's issue).
+  Approving it anyway is still the person's to do, and the PR says it was approved over findings the factory held.
+- Fixed: the never-commit checks (a `.env`, a key outside the test folders, installed dependencies) looked at added
+  files only. A change to such a file the base already tracks went into the factory's commit, and one the builder
+  committed itself passed the branch-history scan. Both checks now take every change but a deletion: a staged change
+  is left out of the commit and listed, a committed one stops the run. A staged-file scan git can't run now stops the
+  run before the commit instead of reading as nothing staged. A repository that tracks a `.env` on purpose commits a
+  change to it itself.
+- Fixed: the sync with the latest base before the PR always fetched `origin`, so a run built on `upstream/<branch>` was
+  merged with and checked on the fork's branch. It fetched with no check of the result, and a base it couldn't read
+  read as synced. It now fetches the remote the run's base names, into that remote's tracking ref (branch names with
+  slashes included); a remote that can't be reached, a fetch that fails, or a base git can't read after it stops the
+  run for a Retry. A repository with no such remote, or a remote without the base branch (never pushed, or a commit
+  named with `/factory base`), goes on, and the record says the branch wasn't synced.
+- Fixed: a later section's finding at the same place and severity as an earlier one was dropped as its repeat, even
+  when it made another claim. They still count as one finding, but the later claim's words stay on it ("Also listed
+  at ... as: ..."), unless the earlier text already says them.
+- Fixed: a review's findings message that arrives after the session already handled the review from its record (it waits for the turn to end, and the skeptic's report starts a turn first) now says how to tell: if outcomes were already reported, it is a copy. The outcome tool's answer, once every finding has one, says the same.
+- The copy line counts only a report of every finding of that review, named by its ids and record: a partial
+  report, or an earlier round's (ids restart at F1), still gets the findings handled.
+
 ## 0.29.0 (2026-12-12)
 
 A path floor under the approver (escalate_paths), a stop for review rounds that don't converge, a project file of what a run left open, a kaizen log of process failures, and checks the builder can't fix are no longer sent to it.
