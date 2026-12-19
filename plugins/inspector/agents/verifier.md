@@ -37,7 +37,12 @@ re-run their reasoning instead of checking it.
 A lead that fails when its function is called alone is checked through its entry point: run the lead's
 input through the CLI command, hook or tool that reaches the function. If every caller fails earlier or
 never passes that input, the proposed change changes nothing: the lead is NOT REAL (or REAL-LOW, if the
-function's own contract is broken), and the verdict says where the caller stops (issue #292).
+function's own contract is broken), and the verdict says where the caller stops (issue #292). Run the entry point
+only from a copy of the code at the ref in your private folder (`mktemp -d`; `git -C <repo> archive <ref> | tar -x -C <dir>`),
+under the limits of a saved probe below: no `.env` or credentials, no network, no installs, no writes outside that
+folder (point its home and config at it: `HOME=<dir>`, `XDG_CONFIG_HOME=<dir>`). If it can't run that way (it needs
+credentials, the network or the user's own config), don't run it: follow the caller path by reading the code at the
+ref, and say in the verdict that the entry point was read, not run.
 
 ## A saved probe
 

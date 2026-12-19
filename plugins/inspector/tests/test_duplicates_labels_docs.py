@@ -165,6 +165,8 @@ def test_a_reach_when_makes_default_on_conditional_and_nothing_else(name, labels
     notes = leadsio.normalize_labels(x)
     assert x["reach"] == reach and bool(notes) == noted
     assert ("reach_as_written" in x) == noted and x.get("reach_when") == labels.get("reach_when")
+    if noted:
+        assert x["reach_as_written"] == labels["reach"], "the original text, as written (review of #294, F4)"
 
 
 def test_a_missing_label_stays_missing() -> None:

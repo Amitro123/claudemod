@@ -277,6 +277,8 @@ def merge(leads: list[dict], verdicts: list[dict], probe_only: list[str] | None 
         fixed = {k: corrected[k] for k in ("category", "reach") if corrected.get(k) not in (None, "")}
         if fixed:
             norm = {"where": lead.get("where"), **fixed}
+            if "reach" in fixed:
+                norm["reach_when"] = corrected.get("reach_when") or m.get("reach_when")
             probe_only += [f"corrected label normalized: {n}" for n in leadsio.normalize_labels(norm, "verifier")]
             for k in fixed:
                 corrected[k] = norm[k]
@@ -291,6 +293,17 @@ def merge(leads: list[dict], verdicts: list[dict], probe_only: list[str] | None 
                 m.setdefault(f"original_{k}", m.get(k))
                 changed = True
             m[k] = val
+        # The pair a correction can leave: default-on with a reach_when, whether the verifier corrected the reach onto
+        # a lead that names a condition or added the condition to a default-on lead (the review of #294, F3).
+        final = {"where": m.get("where"), "reach": m.get("reach"), "reach_when": m.get("reach_when")}
+        if isinstance(final["reach"], str) and final["reach"].split(":")[0].strip().lower() == "default-on" \
+                and str(final["reach_when"] or "").strip():
+            probe_only += [f"corrected label normalized: {n}" for n in leadsio.normalize_labels(final, "verifier")]
+            if final["reach"] != m.get("reach"):
+                m.setdefault("original_reach", m.get("reach"))
+                m.setdefault("verifier_reach_as_written", final.get("reach_as_written"))
+                m["reach"] = final["reach"]
+                changed = True
         relabelled += changed
         have = as_list(m.get("not_verified"))
         basis_note = {PROBE_ONLY_BASIS: [PROBE_ONLY], NOT_RECORDED_BASIS: [NOT_RECORDED]}.get(m.get("verdict_basis"), [])

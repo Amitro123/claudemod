@@ -369,3 +369,30 @@ def test_unreadable_plan_is_not_read_as_no_plan(tmp_path, capsys, monkeypatch):
     monkeypatch.setattr("builtins.open", fake)
     code, wrote, err = _merge(run, capsys)
     assert code == 2 and not wrote and "denied" in err
+
+
+# The review of #294 (F3): a verifier's correction must not leave the pair default-on + reach_when, which the merge's
+# normalization removes from the leads. Rows: the reach corrected to default-on on a lead that names a condition (the
+# finding); a condition added to a default-on lead; both corrected at once; another spelling with a tail; then the
+# corrections that must stay as they are: default-on with no condition anywhere, a blank condition, conditional.
+CORRECTION_CASES = [
+    ("reach corrected onto a lead with a condition", {"reach": "conditional", "reach_when": "on Windows"},
+     {"reach": "default-on"}, "conditional", True),
+    ("condition added to a default-on lead", {"reach": "default-on"}, {"reach_when": "only with --deep"}, "conditional", True),
+    ("both corrected at once", {"reach": "opt-in"}, {"reach": "default-on", "reach_when": "on Windows"}, "conditional", True),
+    ("another spelling with a tail", {"reach": "conditional", "reach_when": "on Windows"},
+     {"reach": "Default_On: every run"}, "conditional", True),
+    ("default-on with no condition anywhere", {"reach": "conditional"}, {"reach": "default-on"}, "default-on", False),
+    ("a blank condition", {"reach": "conditional", "reach_when": "  "}, {"reach": "default-on"}, "default-on", False),
+    ("corrected to conditional", {"reach": "default-on", "reach_when": "on Windows"}, {"reach": "conditional"}, "conditional", False),
+]
+
+
+@pytest.mark.parametrize("name,labels,corrected,reach,noted", CORRECTION_CASES, ids=[c[0] for c in CORRECTION_CASES])
+def test_a_verifiers_correction_cannot_leave_default_on_with_a_condition(tmp_path, capsys, name, labels, corrected, reach, noted):
+    code, m, err = run(tmp_path, capsys, [{"where": "a.py:1", "what": "w", "category": "hardening", **labels}],
+                       [verdict("a.py:1", corrected=corrected)])
+    assert code == 0 and m[0]["reach"] == reach, name
+    assert ("corrected label normalized" in err and "set to conditional" in err) == noted, (name, err)
+    if noted:
+        assert m[0]["verifier_reach_as_written"] == corrected.get("reach", labels["reach"]), name
