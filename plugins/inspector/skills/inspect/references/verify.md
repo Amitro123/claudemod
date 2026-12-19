@@ -12,7 +12,7 @@ two checkers that did not write the leads. Run it before the leads go to anyone 
 2. **Verify, in parallel.** Start one `verifier` per chunk, all in one message: `Read <out>/plan/verifier-<k>.prompt.md and follow it`.
    The prompt gives the repository, the ref (`Investigated through <sha>`), the chunk and the file to write,
    `<out>/verdicts-<k>.json`. Cost: about 100k tokens per 11
-   leads. It is the most useful money in the run: it catches downgraded and mislabelled leads. A reproduced lead is re-run through its entry point (the CLI command or tool that reaches the function), not only the function: a caller that fails earlier makes the fix change nothing. It runs from a copy at the ref in a private folder, under a saved probe's limits (no credentials, network, installs or writes outside it); one that needs them is read, not run (agents/verifier.md).
+   leads. It is the most useful money in the run: it catches downgraded and mislabelled leads. A reproduced lead is re-run through its entry point (the CLI command or tool that reaches the function), not only the function: a caller that fails earlier makes the fix change nothing. Its code path is read first, as a saved probe is; it runs only if that shows no credentials, network, installs or outside writes, from a copy at the ref with an empty environment, else it is read, not run (agents/verifier.md).
 3. **Public-tool doubts, once.** The plan starts one `docs-checker` with one question per lead flagged `needs_host_check`
    whose doubt is how a public tool is documented to behave (the flag's text is the question). It replies with a JSON
    array: save the reply, unchanged, as `<out>/docs-answers.json`, then start the verifier of the chunk that holds those

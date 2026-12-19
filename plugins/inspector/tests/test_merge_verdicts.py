@@ -394,5 +394,23 @@ def test_a_verifiers_correction_cannot_leave_default_on_with_a_condition(tmp_pat
                        [verdict("a.py:1", corrected=corrected)])
     assert code == 0 and m[0]["reach"] == reach, name
     assert ("corrected label normalized" in err and "set to conditional" in err) == noted, (name, err)
-    if noted:
-        assert m[0]["verifier_reach_as_written"] == corrected.get("reach", labels["reach"]), name
+    if noted and "reach" in corrected:
+        assert m[0]["verifier_reach_as_written"] == corrected["reach"], name
+    elif noted:
+        assert m[0]["reach_as_written"] == labels["reach"] and "verifier_reach_as_written" not in m[0], name
+
+
+# Round 2 of the review of #294. F2: a lead no reach correction touched is left as it came, though it holds the pair
+# (a leads file merge_cards never normalized, edited by hand). F3: a verifier's reach that is no label still moves its
+# sentence into reach_when, as before round 1.
+@pytest.mark.parametrize("corrected,why", [({}, "no correction"), ({"category": "broken-flow"}, "a category correction only")])
+def test_a_lead_no_reach_correction_touched_is_left_as_it_came(tmp_path, capsys, corrected, why):
+    code, m, err = run(tmp_path, capsys, [lead("a.py:1", reach_when="on Windows")], [verdict("a.py:1", corrected=corrected)])
+    assert code == 0 and m[0]["reach"] == "default-on" and "original_reach" not in m[0], why
+
+
+def test_a_verifiers_sentence_for_reach_still_becomes_the_condition(tmp_path, capsys):
+    code, m, err = run(tmp_path, capsys, [lead("a.py:1", reach="conditional", reach_when="on Windows")],
+                       [verdict("a.py:1", corrected={"reach": "only when the cache is cold"})])
+    assert code == 0 and m[0]["reach"] == "unknown" and m[0]["reach_when"] == "only when the cache is cold"
+    assert m[0]["verifier_reach_as_written"] == "only when the cache is cold"
