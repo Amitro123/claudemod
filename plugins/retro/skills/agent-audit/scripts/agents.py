@@ -545,6 +545,7 @@ def budget_limit(b: dict | None, units: int | None) -> int | None:
 # of `sed -i`, and in code handed to python or node (`-c`, `-e`, a here-doc) the path given to open() with a write
 # mode, write_text / write_bytes, shutil.copy* / move or fs.writeFile*. A path that only appears in the command (read
 # with cat, jq or open() for reading, the source of a copy) is no write (the review of #293, F1).
+_WIN_PATH_RE = re.compile(r"""(?<![\w/])[A-Za-z]:\\[^'"\n<>|;&]*""")
 _HEREDOC_START_RE = re.compile(r"<<-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1")
 _REDIRECT_OPS = {">", ">>", ">|", "&>", "&>>", ">&"}
 _CMD_SEPS = {"|", "||", "&&", ";", "&", "(", ")", "|&"}
@@ -660,6 +661,8 @@ def write_targets(cmd: str, scripts: dict[str, str] | None = None) -> list[str] 
     """What a shell command writes into (paths as written, or code expressions), or None when it can't be read as
     a POSIX shell (unbalanced quotes). `scripts` maps a script file the agent wrote earlier to its code, so running
     it (`python3 verdicts-1.py`, verifier 1 of 2026-12-18) counts what that code writes."""
+    # A Windows path (`C:\\Users\\me\\cards\\1.json`): its backslashes are separators, not shell escapes.
+    cmd = _WIN_PATH_RE.sub(lambda m: m.group(0).replace("\\", "/"), cmd)
     shell, bodies = _split_heredocs(cmd.replace("\\\n", " "))
     targets: list[str] = []
     for line in shell.split("\n"):
@@ -733,23 +736,32 @@ def write_targets(cmd: str, scripts: dict[str, str] | None = None) -> list[str] 
     return [t for t in targets if t and t not in ("/dev/null", "/dev/stdout", "/dev/stderr")]
 
 
+def _slashed(p: str) -> str:
+    """A path with `/` for separators and a lower-case drive letter, normalized (`..` and `.` taken out)."""
+    p = p.replace("\\", "/")
+    if re.match(r"[A-Za-z]:/", p):
+        p = p[0].lower() + p[1:]
+    return posixpath.normpath(p)
+
+
 def _target_is(expr: str, named: str, path: Path, cwd: Path | None) -> bool:
     """Whether a write target names the deliverable. A literal path with a folder must be the deliverable's path or
     end with it (`/tmp/1.json` is not `cards/1.json`); one with a variable for its folder (`$D/1.json`, `D + "/1.json"`,
-    `f"{D}/1.json"`), or a bare file name (the folder is where the command ran), is matched by the file name."""
+    `f"{D}/1.json"`), or a bare file name (the folder is where the command ran), is matched by the file name. Windows
+    paths compare with either separator and either case of drive letter."""
+    want = _slashed(str(path))
     lits = [v for _, v in re.findall(r"""(['"])([^'"]*)\1""", expr)] or [expr]
     for lit in lits:
-        lit = lit.strip()
+        lit = lit.strip().replace("\\\\", "/").replace("\\", "/")
         if not lit or not re.search(r"(?<![\w.-])" + re.escape(path.name) + r"$", lit):
             continue
         if "$" in lit or "{" in lit or "/" not in lit.lstrip("/") or lit == path.name:
             return True
-        if lit.startswith("/") or lit.startswith("~"):
-            if os.path.normpath(lit) == os.path.normpath(str(path)):
+        if lit.startswith(("/", "~")) or re.match(r"[A-Za-z]:/", lit):
+            if _slashed(lit) == want:
                 return True
             continue
-        tail = os.path.normpath(lit)
-        if os.path.normpath(str(path)).endswith("/" + tail) or (cwd and same_path(lit, path, cwd)):
+        if want.endswith("/" + _slashed(lit)) or (cwd and same_path(lit, path, cwd)):
             return True
     return False
 
@@ -770,6 +782,7 @@ def scripts_written(calls: list) -> dict[str, str]:
             heads = [m for m in re.finditer(r">\s*['\"]?([^\s'\"<>|;&]+)['\"]?\s*<<", shell)]
             pairs.extend((m.group(1), b) for m, b in zip(heads, bodies))
         for path, code in pairs:
+            path = path.replace("\\", "/")
             if re.search(r"\.(?:py|js|mjs|cjs|ts)$", path):
                 out[path] = out[posixpath.basename(path)] = code
     return out

@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import json
 import sys
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 import pytest
 
@@ -274,3 +274,39 @@ def test_a_script_written_in_one_call_and_run_in_another_counts(tmp_path):
         w.call("s2", "Bash", {"command": f"python3 {script}"}, "", side=True, aid="vvv")
     a = run(tmp_path, f"Budget: 25 tool calls.\nDeliverables: write {out}", "completed", {"finished": True}, work)
     assert table_row(A.audit_run(a, tmp_path, {}))[5] == "verdicts-1.json yes"
+
+
+# The Windows runner (pytest-windows) failed on the first version of the F1 fix: a path written `C:\Users\...\1.json`
+# lost its backslashes to POSIX shell escaping, and paths compared with `/` only. These rows run on every platform with a
+# Windows path. Writes that must count: a here-doc to the card, tee, a copy into its folder, sed -i, the drive letter in
+# another case, forward slashes, a script written in one call and run in the next. Reads that must not: stderr thrown
+# away, a temp file of the same name, a copy from the card.
+WIN_CARD = PureWindowsPath(r"C:\Users\runneradmin\AppData\Local\Temp\pytest-0\cards\1.json")
+WIN_CASES = [
+    ("cat > {p} <<'EOF'\n{{}}\nEOF", True, "a here-doc to the card"),
+    ("echo {{}} | tee {p}", True, "tee"),
+    ("cp C:\\Temp\\1.json {d}\\", True, "a copy into the card's folder"),
+    ("sed -i s/a/b/ {p}", True, "sed -i"),
+    ("echo {{}} > \"{p}\"", True, "a quoted path"),
+    ("echo {{}} > {lower}", True, "the drive letter in lower case"),
+    ("echo {{}} > {fwd}", True, "forward slashes"),
+    ("jq . {p} 2>/dev/null", False, "a read, stderr thrown away"),
+    ("cat > C:\\Temp\\1.json <<'EOF'\n{{}}\nEOF", False, "a temp file of the same name"),
+    ("cp {p} C:\\Temp\\", False, "a copy from the card"),
+]
+
+
+@pytest.mark.parametrize("cmd,wrote,why", WIN_CASES, ids=[c[2] for c in WIN_CASES])
+def test_a_windows_path_is_read_as_a_path(cmd, wrote, why):
+    p = str(WIN_CARD)
+    c = cmd.format(p=p, d=str(WIN_CARD.parent), lower="c" + p[1:], fwd=p.replace("\\", "/"))
+    assert A.shell_writes(c, p, WIN_CARD) is wrote, (why, c, A.write_targets(c))
+
+
+def test_a_windows_script_written_then_run_counts():
+    out = r"C:\Users\me\run\verdicts-1.json"
+    script = r"C:\Users\me\run\verdicts-1.py"
+    w = Writer()
+    calls = [T.Call("s1", "Bash", {"command": f"cat > {script} <<'EOF'\nO = r\"{out}\"\nopen(O, 'w').write('[]')\nEOF"}, ok=True)]
+    scripts = A.scripts_written(calls)
+    assert A.shell_writes(f"python3 {script}", out, PureWindowsPath(out), None, scripts)
