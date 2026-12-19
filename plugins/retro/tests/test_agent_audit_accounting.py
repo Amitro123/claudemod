@@ -92,7 +92,8 @@ def test_a_running_agent_is_not_blamed_for_a_missing_deliverable(tmp_path, statu
 # that joins a folder and the file name (sweeper 3); and a `cat` that only reads another reader's card, which stays
 # `by another`.
 
-def reader(tmp: Path, wrote: list[int], others: list[int], transcript: bool = True, shell: str = "") -> T.AgentRun:
+def reader(tmp: Path, wrote: list[int], others: list[int], transcript: bool = True, shell: str = "",
+           read: str = "cat {path}") -> T.AgentRun:
     cards = [tmp / "cards" / f"{i}.json" for i in (1, 2, 3)]
     cards[0].parent.mkdir(parents=True, exist_ok=True)
     for i in wrote + others:
@@ -110,7 +111,8 @@ def reader(tmp: Path, wrote: list[int], others: list[int], transcript: bool = Tr
             else:
                 w.call(f"r{i}", "Write", {"file_path": str(cards[i - 1]), "content": "{}"}, "ok", side=True, aid="vvv")
         for i in others:
-            w.call(f"q{i}", "Bash", {"command": f"cat {cards[i - 1]}"}, "{}", side=True, aid="vvv")
+            cmd = read.format(path=cards[i - 1], folder=cards[i - 1].parent, name=cards[i - 1].name)
+            w.call(f"q{i}", "Bash", {"command": cmd}, "{}", side=True, aid="vvv")
     a = run(tmp, prompt, "completed", {"finished": True}, work)
     if not transcript:
         a.calls = []
@@ -155,7 +157,120 @@ def worker(tmp: Path, prompt: str, claims: int, other: int) -> T.AgentRun:
     ("At most 25 tool calls per case.", 0, 10, "10 (25 per case)", "cases not countable: no total, the unit is named"),
     ("Budget: 25 tool calls.", 0, 10, "10 (25)", "control: a total budget"),
     ("Budget: 5 turns.", 0, 10, "10 (5 turns)", "control: a budget in turns"),
+    ("Budget: 5 turns per case.", 0, 10, "10 (5 turns per case)", "a per-case budget in turns keeps its unit (review F5)"),
 ])
 def test_the_calls_cell_shows_the_total_budget(tmp_path, prompt, claims, other, want, why):
     row = A.audit_run(worker(tmp_path, prompt, claims, other), tmp_path, {})
     assert table_row(row)[3] == want, why
+
+
+# ---- 4. the review of #293 (factory, 2026-12-19) ---------------------------------------------------------------------
+# F1/F2: a command is a write of the card only when the card is what it writes into. Rows, each a shape a reader that
+# only reads another reader's card really uses, and must stay `by another`: a read whose stderr goes away
+# (`2>/dev/null`, `2>&1`), whose output goes to a temp file, a copy *from* the card, Python opening it to read, a temp
+# file that only shares the card's name, a backup next to it. Then writes that must still count: a redirect with a
+# quoted path, tee, a copy *to* the card's folder, `sed -i`, a script that names the path through a variable, Node.
+
+@pytest.mark.parametrize("read,why", [
+    ("jq . {path} 2>/dev/null", "stderr thrown away: a read"),
+    ("jq . {path} 2>&1 | head", "stderr joined to stdout: a read"),
+    ("cat {path} > /tmp/c.txt", "a read saved to a temp file"),
+    ("cp {path} /tmp/", "a copy from the card"),
+    ("python3 -c \"import json; json.load(open('{path}'))\"", "python opening it to read"),
+    ("cat > /tmp/{name} <<'EOF'\n{{}}\nEOF", "a temp file with the card's name in another folder"),
+    ("cat {path} > {path}.bak", "a backup next to the card is another file"),
+    ("python3 - <<'E'\nif 2 > 1: print(open('{path}').read())\nE", "a > inside a script's code is no redirect"),
+    ("echo \"unbalanced > {path}", "a command that can't be parsed credits nothing"),
+])
+def test_a_read_of_another_readers_card_is_not_a_write(tmp_path, read, why):
+    row = A.audit_run(reader(tmp_path, [1], [2], read=read), tmp_path, {})
+    cell = table_row(row)[5]
+    assert "2.json by another" in cell and "1 of 3 written by it" in cell, (why, cell)
+
+
+@pytest.mark.parametrize("shell,why", [
+    ("echo {{}} >> \"{path}\"", "an appending redirect to a quoted path"),
+    ("echo {{}} | tee {path}", "tee"),
+    ("cp /tmp/{name} {folder}/", "a copy into the card's folder keeps the file name"),
+    ("sed -i s/a/b/ {path}", "sed -i edits the card in place"),
+    ("python3 - <<'E'\nD = '{folder}'\np = D + '/{name}'\nwith open(p, 'w') as f: f.write('{{}}')\nE",
+     "a script naming the path through a variable"),
+    ("node -e \"require('fs').writeFileSync('{path}', '{{}}')\"", "node's writeFileSync"),
+    ("cd {folder} && echo {{}} > {name}", "a bare file name after a cd"),
+    ("cat > /tmp/w.py <<'EOF'\nO = '{path}'\nopen(O, 'w').write('{{}}')\nEOF\npython3 /tmp/w.py",
+     "a script written with a here-doc, then run (verifier 1 of 2026-12-18)"),
+])
+def test_a_shell_write_of_the_card_still_counts(tmp_path, shell, why):
+    row = A.audit_run(reader(tmp_path, [1], [2], shell=shell), tmp_path, {})
+    cell = table_row(row)[5]
+    assert "1.json yes" in cell and "2.json by another" in cell, (why, cell)
+
+
+def test_a_card_the_agent_wrote_and_then_deleted_is_not_counted(tmp_path):
+    """F4: `N of M written by it` counts only the files that are there."""
+    a = reader(tmp_path, [1, 2], [])
+    (tmp_path / "cards" / "2.json").unlink()
+    cell = table_row(A.audit_run(a, tmp_path, {}))[5]
+    assert "1 of 3 written by it" in cell and "2.json MISSING" in cell, cell
+
+
+# F3: a background agent with no `finished` whose last event is long before the session's end is not running (a past
+# session read with --all, an agent killed with its session): it is judged. Rows: hours before the end (stale); a
+# minute before (live, control); no session end known (as before).
+@pytest.mark.parametrize("gap,running,why", [
+    (3 * 3600, False, "its last event 3 hours before the session ended: stopped, not running"),
+    (60, True, "a minute before the end: still running (control)"),
+    (None, True, "no session end known: as before"),
+])
+def test_a_stale_background_agent_is_not_running(tmp_path, gap, running, why):
+    out = tmp_path / "out" / "verdicts-1.json"
+    prompt = f"Asks:\n1. Check each claim.\nBudget: 10 tool calls.\nDeliverables: write {out}"
+    a = run(tmp_path, prompt, "async_launched", {}, lambda w: w.call("v1", "Bash", {"command": "git log -1"}, "abc", side=True, aid="vvv"))
+    from datetime import datetime, timedelta
+    last = a.end or a.start
+    end = None if gap is None else (datetime.fromisoformat(last.replace("Z", "+00:00")) + timedelta(seconds=gap)).isoformat()
+    row = A.audit_run(a, tmp_path, {"session_end": end})
+    assert row["running"] is running, why
+    assert ("not yet" if running else "MISSING") in table_row(row)[5], why
+
+
+def test_the_session_end_reaches_the_audit(tmp_path, monkeypatch, capsys):
+    """F3, wired: main() hands each agent its session's end, so a stale agent of a past session is judged."""
+    seen = []
+    real = A.still_running
+    monkeypatch.setattr(A, "still_running", lambda a, end=None: seen.append(end) or real(a, end))
+    out = tmp_path / "out" / "verdicts-1.json"
+    run(tmp_path, f"Budget: 10 tool calls.\nDeliverables: write {out}", "async_launched", {},
+        lambda w: w.call("v1", "Bash", {"command": "git log -1"}, "abc", side=True, aid="vvv"))
+    A.main([str(tmp_path / "proj" / "sess.jsonl"), "--json", "--cwd", str(tmp_path)])
+    assert seen and all(seen), seen
+
+
+def test_a_claim_made_in_a_shell_loop_is_counted(tmp_path):
+    """Reader 4 of 2026-12-18 claimed its third case with `for n in 10 11 8 12; do plan.py --claim $n; done`: the
+    number is a variable, and one call's output says `claimed case 10` once among refusals. 3 cases, so 75."""
+    def work(w):
+        for i in (9, 7):
+            w.call(f"c{i}", "Bash", {"command": f"python3 /x/plan.py --run /r --claim {i} --reader 4"},
+                   f"claimed case {i} (#{i}): cards/{i}.json holds its stub", side=True, aid="vvv")
+        w.call("loop", "Bash", {"command": 'for n in 10 11 8; do python3 /x/plan.py --run /r --claim "$n" --reader 4; done'},
+               "claimed case 10 (#55): cards/10.json holds its stub\nreader 4 still holds cards/10.json: finish that card",
+               side=True, aid="vvv")
+    a = run(tmp_path, "At most 25 tool calls per case.", "completed", {"finished": True}, work)
+    assert table_row(A.audit_run(a, tmp_path, {}))[3] == "3 (75: 25 per case)"
+
+
+def test_a_script_written_in_one_call_and_run_in_another_counts(tmp_path):
+    """Verifier 1 of 2026-12-18: one call writes verdicts-1.py with a here-doc, a later call runs it, and the script
+    opens verdicts-1.json for writing. Its own file is `yes`, not `by another`."""
+    out = tmp_path / "out" / "verdicts-1.json"
+    out.parent.mkdir(parents=True)
+    out.write_text("{}")
+    script = tmp_path / "out" / "verdicts-1.py"
+
+    def work(w):
+        w.call("s1", "Bash", {"command": f"cat > {script} <<'EOF'\nimport json\nO = \"{out}\"\njson.dump([], open(O, 'w'))\nEOF"},
+               "", side=True, aid="vvv")
+        w.call("s2", "Bash", {"command": f"python3 {script}"}, "", side=True, aid="vvv")
+    a = run(tmp_path, f"Budget: 25 tool calls.\nDeliverables: write {out}", "completed", {"finished": True}, work)
+    assert table_row(A.audit_run(a, tmp_path, {}))[5] == "verdicts-1.json yes"

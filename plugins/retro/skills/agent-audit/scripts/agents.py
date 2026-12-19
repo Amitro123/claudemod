@@ -44,7 +44,8 @@ NUMBERED_LINE_RE = re.compile(r"^\s*\d+(?:\t|\u2192)", re.M)
 # row"; the inspector run of 2026-12-03). "per agent", "per run" and the like name the agent's own total: no unit.
 PER_RE = re.compile(r"\s*(?:per|for each|each)\s+([a-z][a-z-]*)", re.I)
 WHOLE_AGENT = {"agent", "run", "session", "worker", "subagent", "sub-agent"}
-CLAIM_RE = re.compile(r"\bplan\.py\b.*\s--claim\s+\d+")
+# The case number as written or from a loop's variable (`for n in 10 11; do plan.py --claim $n`: reader 4, 2026-12-18).
+CLAIM_RE = re.compile(r"""\bplan\.py\b.*\s--claim\s+(?:\d+|["']?\$\{?\w+\}?["']?)""", re.S)
 # plan.py's own answer to a claim that succeeded. Its exit status is not enough: readers ran `...; echo exit $?`, so a
 # claim the queue refused (exit 3, "case N is taken") still came back as a successful call.
 CLAIMED_RE = re.compile(r"^claimed case \d+\b", re.M)
@@ -521,12 +522,12 @@ def followed_brief(a: T.AgentRun, cwd: Path) -> tuple[str, str | None]:
 
 def units_worked(a: T.AgentRun, per: str) -> int | None:
     """How many `per` units the agent took on, where its transcript shows it: a case is a `plan.py --claim` that
-    plan.py answered `claimed case N` (the inspector's queue; "is taken" or "still holds" is no case). None when
-    nothing counts them."""
+    plan.py answered `claimed case N` (the inspector's queue; "is taken" or "still holds" is no case), one per such
+    line of its output (a loop claims in one call). None when nothing counts them."""
     if per != "case":
         return None
-    n = sum(1 for c in a.calls if c.tool in ("Bash", "Shell", "PowerShell") and c.ok is not False
-            and CLAIM_RE.search(str(c.input.get("command", ""))) and CLAIMED_RE.search(c.result or ""))
+    n = sum(len(CLAIMED_RE.findall(c.result or "")) for c in a.calls if c.tool in ("Bash", "Shell", "PowerShell")
+            and c.ok is not False and CLAIM_RE.search(str(c.input.get("command", ""))))
     return n or None
 
 
@@ -540,29 +541,267 @@ def budget_limit(b: dict | None, units: int | None) -> int | None:
     return b["n"]
 
 
-# A shell command that writes something: a redirect, tee, a copy or move, or a script that opens or writes a file.
-SHELL_WRITE_RE = re.compile(r">|\btee\b|\bcp\b|\bmv\b|\bopen\(|\.write|write_text|json\.dump")
+# What a shell command writes into: a redirect's target, tee's files, the destination of cp / mv / install, the files
+# of `sed -i`, and in code handed to python or node (`-c`, `-e`, a here-doc) the path given to open() with a write
+# mode, write_text / write_bytes, shutil.copy* / move or fs.writeFile*. A path that only appears in the command (read
+# with cat, jq or open() for reading, the source of a copy) is no write (the review of #293, F1).
+_HEREDOC_START_RE = re.compile(r"<<-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1")
+_REDIRECT_OPS = {">", ">>", ">|", "&>", "&>>", ">&"}
+_CMD_SEPS = {"|", "||", "&&", ";", "&", "(", ")", "|&"}
+_WRAPPERS = {"sudo", "env", "command", "nohup", "time", "exec", "xargs"}
+_CODE_HEADS_RE = re.compile(r"^(?:python[0-9.]*|node|bun|deno|uv|py)$")
+_WRITE_MODE_RE = re.compile(r"""(?:^|,)\s*(?:mode\s*=\s*)?[rbuU]?(['"])[rbt+]*[wax][rbt+x]*\1""")
+_PATH_WRITE_METHOD_RE = re.compile(r"""\.(?:write_text|write_bytes)\(|\.open\(\s*(['"])[rbt+]*[wax]""")
+_COPY_CALL_RE = re.compile(r"\bshutil\.(?:copy|copy2|copyfile|move)\(|\b(?:fs\.)?(?:writeFileSync|writeFile|appendFileSync|appendFile)\(|\bBun\.write\(")
 
 
-def shell_writes(cmd: str, named: str, path: Path) -> bool:
-    """Whether a successful shell command may have written the deliverable: it names the path (as the brief
-    wrote it, resolved, or its file name alone) and writes something. Sub-agents write their files with `cat > f <<EOF` or a script as
-    often as with the Write tool (the inspector's readers and verifiers, 2026-12-18), so a file the Write tool
-    never touched is only `by another` when no shell command of the agent could have written it either."""
-    if not SHELL_WRITE_RE.search(cmd):
-        return False
-    if str(path) in cmd or (len(named) > 8 and named in cmd):
-        return True
-    # A script that builds the path from a folder (`D + "/sweep-3.json"`): the file's own name, as a whole word.
-    return bool(re.search(r"(?<![\w.-])" + re.escape(path.name) + r"(?![\w-])", cmd))
+def _split_heredocs(command: str) -> tuple[str, list[str]]:
+    """The shell text without its here-doc bodies, and the bodies (code a script reads from stdin)."""
+    lines, shell, bodies, i = command.split("\n"), [], [], 0
+    while i < len(lines):
+        line = lines[i]
+        shell.append(line)
+        tags = [m.group(2) for m in _HEREDOC_START_RE.finditer(line)]
+        i += 1
+        for tag in tags:
+            body = []
+            while i < len(lines) and lines[i].strip() != tag:
+                body.append(lines[i])
+                i += 1
+            i += 1
+            bodies.append("\n".join(body))
+    return "\n".join(shell), bodies
 
 
-def still_running(a: T.AgentRun) -> bool:
+def _call_args(code: str, open_paren: int) -> str:
+    """The text inside the parentheses that open at `open_paren` (balanced, strings skipped)."""
+    depth, i, q = 0, open_paren, None
+    while i < len(code):
+        ch = code[i]
+        if q:
+            if ch == "\\":
+                i += 1
+            elif ch == q:
+                q = None
+        elif ch in "'\"":
+            q = ch
+        elif ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth == 0:
+                return code[open_paren + 1:i]
+        i += 1
+    return code[open_paren + 1:]
+
+
+def _top_args(args: str) -> list[str]:
+    out, depth, q, cur = [], 0, None, ""
+    i = 0
+    while i < len(args):
+        ch = args[i]
+        if q:
+            if ch == "\\" and i + 1 < len(args):
+                cur += ch + args[i + 1]
+                i += 2
+                continue
+            if ch == q:
+                q = None
+        elif ch in "'\"":
+            q = ch
+        elif ch in "([{":
+            depth += 1
+        elif ch in ")]}":
+            depth -= 1
+        elif ch == "," and depth == 0:
+            out.append(cur.strip())
+            cur = ""
+            i += 1
+            continue
+        cur += ch
+        i += 1
+    if cur.strip():
+        out.append(cur.strip())
+    return out
+
+
+def _expand_name(expr: str, code: str, depth: int = 0) -> str:
+    """A bare variable is read from its assignment in the same code (`p = D + "/2.json"` then `open(p, "w")`)."""
+    expr = expr.strip()
+    if depth < 3 and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", expr):
+        vals = re.findall(r"(?m)(?:^|[;\s])" + re.escape(expr) + r"\s*=(?!=)\s*([^\n;]+)", code)
+        return " ".join(_expand_name(v, code, depth + 1) for v in vals) or expr
+    return expr
+
+
+def _code_targets(code: str) -> list[str]:
+    """The path expressions code writes to."""
+    out = []
+    for m in re.finditer(r"\bopen\(", code):
+        args = _top_args(_call_args(code, m.end() - 1))
+        if args and any(_WRITE_MODE_RE.search("," + a) for a in args[1:]):
+            out.append(_expand_name(args[0], code))
+    for m in _PATH_WRITE_METHOD_RE.finditer(code):
+        start = max(code.rfind("\n", 0, m.start()), code.rfind(";", 0, m.start())) + 1
+        recv = code[start:m.start()].split("=")[-1].strip()
+        out.append(_expand_name(recv, code))
+    for m in _COPY_CALL_RE.finditer(code):
+        args = _top_args(_call_args(code, m.end() - 1))
+        if args:
+            dest = args[1] if m.group(0).startswith("shutil") and len(args) > 1 else args[0]
+            out.append(_expand_name(dest, code))
+            if m.group(0).startswith("shutil") and len(args) > 1:
+                lit = lambda e: [v for _, v in re.findall(r"""(['"])([^'"]+)\1""", e)]
+                out.extend(f'"{d.rstrip("/")}/{posixpath.basename(v)}"' for d in lit(_expand_name(dest, code)) for v in lit(args[0]))
+    return out
+
+
+def write_targets(cmd: str, scripts: dict[str, str] | None = None) -> list[str] | None:
+    """What a shell command writes into (paths as written, or code expressions), or None when it can't be read as
+    a POSIX shell (unbalanced quotes). `scripts` maps a script file the agent wrote earlier to its code, so running
+    it (`python3 verdicts-1.py`, verifier 1 of 2026-12-18) counts what that code writes."""
+    shell, bodies = _split_heredocs(cmd.replace("\\\n", " "))
+    targets: list[str] = []
+    for line in shell.split("\n"):
+        try:
+            lex = shlex.shlex(line, posix=True, punctuation_chars=";&|()<>")
+            lex.whitespace_split = True
+            lex.commenters = ""
+            toks = list(lex)
+        except ValueError:
+            return None
+        words: list[str] = []
+        i = 0
+
+        def flush(ws: list[str]) -> None:
+            while ws and (re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", ws[0]) or ws[0] in _WRAPPERS):
+                ws = ws[1:]
+            if not ws:
+                return
+            head, rest = posixpath.basename(ws[0]), ws[1:]
+            plain = [w for w in rest if not w.startswith("-")]
+            if head == "tee":
+                targets.extend(plain)
+            elif head in ("cp", "mv", "install") and plain:
+                tdir = next((rest[j + 1] for j, w in enumerate(rest[:-1]) if w in ("-t", "--target-directory")), None)
+                tdir = tdir or next((w.split("=", 1)[1] for w in rest if w.startswith("--target-directory=")), None)
+                srcs = plain if tdir else plain[:-1]
+                dest = tdir or plain[-1]
+                targets.append(dest)
+                targets.extend(dest.rstrip("/") + "/" + posixpath.basename(s) for s in srcs)
+            elif head == "sed" and any(w == "-i" or w.startswith("-i") or w.startswith("--in-place") for w in rest):
+                targets.extend(plain[0 if any(w in ("-e", "-f") for w in rest) else 1:])
+            elif _CODE_HEADS_RE.match(head):
+                for j, w in enumerate(rest[:-1]):
+                    if w in ("-c", "-e", "--eval", "-p"):
+                        targets.extend(_code_targets(rest[j + 1]))
+                if any(w == "-" for w in rest) or "<<" in line:
+                    for b in bodies:
+                        targets.extend(_code_targets(b))
+                for w in plain:
+                    code = (scripts or {}).get(w) or (scripts or {}).get(posixpath.basename(w))
+                    if code:
+                        targets.extend(_code_targets(code))
+            elif head in ("bash", "sh", "zsh") and "-c" in rest[:-1]:
+                inner = write_targets(rest[rest.index("-c") + 1], scripts)
+                targets.extend(inner or [])
+
+        while i < len(toks):
+            t = toks[i]
+            if t in _REDIRECT_OPS or (t.endswith(">") and set(t) <= set("&>|")):
+                if words and re.fullmatch(r"[0-9]+", words[-1]) and t in (">", ">>"):
+                    words.pop()
+                nxt = toks[i + 1] if i + 1 < len(toks) else ""
+                if t == ">&" and re.fullmatch(r"[0-9-]+", nxt):
+                    i += 2
+                    continue
+                if nxt and nxt not in _CMD_SEPS:
+                    targets.append(nxt)
+                i += 2
+                continue
+            if t in ("<", "<<", "<<<", "<<-"):
+                i += 2
+                continue
+            if t in _CMD_SEPS or set(t) <= set(";&|()"):
+                flush(words)
+                words = []
+                i += 1
+                continue
+            words.append(t)
+            i += 1
+        flush(words)
+    return [t for t in targets if t and t not in ("/dev/null", "/dev/stdout", "/dev/stderr")]
+
+
+def _target_is(expr: str, named: str, path: Path, cwd: Path | None) -> bool:
+    """Whether a write target names the deliverable. A literal path with a folder must be the deliverable's path or
+    end with it (`/tmp/1.json` is not `cards/1.json`); one with a variable for its folder (`$D/1.json`, `D + "/1.json"`,
+    `f"{D}/1.json"`), or a bare file name (the folder is where the command ran), is matched by the file name."""
+    lits = [v for _, v in re.findall(r"""(['"])([^'"]*)\1""", expr)] or [expr]
+    for lit in lits:
+        lit = lit.strip()
+        if not lit or not re.search(r"(?<![\w.-])" + re.escape(path.name) + r"$", lit):
+            continue
+        if "$" in lit or "{" in lit or "/" not in lit.lstrip("/") or lit == path.name:
+            return True
+        if lit.startswith("/") or lit.startswith("~"):
+            if os.path.normpath(lit) == os.path.normpath(str(path)):
+                return True
+            continue
+        tail = os.path.normpath(lit)
+        if os.path.normpath(str(path)).endswith("/" + tail) or (cwd and same_path(lit, path, cwd)):
+            return True
+    return False
+
+
+def scripts_written(calls: list) -> dict[str, str]:
+    """The code of each script file (.py, .js, .mjs, .cjs, .ts) an agent wrote with the Write tool or a here-doc,
+    by its path as written and by its file name."""
+    out: dict[str, str] = {}
+    for c in calls:
+        if c.ok is False:
+            continue
+        pairs = []
+        if c.tool in T.WRITE_TOOLS and c.input.get("content"):
+            pairs.append((str(c.input.get("file_path") or ""), str(c.input["content"])))
+        elif c.tool in SHELL_TOOLS:
+            cmd = str(c.input.get("command", ""))
+            shell, bodies = _split_heredocs(cmd)
+            heads = [m for m in re.finditer(r">\s*['\"]?([^\s'\"<>|;&]+)['\"]?\s*<<", shell)]
+            pairs.extend((m.group(1), b) for m, b in zip(heads, bodies))
+        for path, code in pairs:
+            if re.search(r"\.(?:py|js|mjs|cjs|ts)$", path):
+                out[path] = out[posixpath.basename(path)] = code
+    return out
+
+
+def shell_writes(cmd: str, named: str, path: Path, cwd: Path | None = None, scripts: dict[str, str] | None = None) -> bool:
+    """Whether a successful shell command wrote the deliverable: one of its write targets (write_targets) is the
+    path, as the brief wrote it, resolved, or under a folder the command names by a variable. Sub-agents write their
+    files with `cat > f <<EOF` or a script as often as with the Write tool (the inspector's readers and verifiers,
+    2026-12-18), so a file the Write tool never touched is only `by another` when no shell command of the agent wrote
+    it either. A command that can't be parsed credits nothing."""
+    targets = write_targets(cmd, scripts)
+    return bool(targets) and any(_target_is(t, named, path, cwd) for t in targets)
+
+
+# A background agent whose last event is this long before the session's last one is not running: it was stopped when
+# the session ended, or its host wrote no `finished` (the review of #293, F3). A live one acts every few seconds.
+STALE_SECONDS = 30 * 60
+
+
+def still_running(a: T.AgentRun, session_end: str | None = None) -> bool:
     """An agent not done yet when the audit ran: Claude Code writes `"finished": true` in a sub-agent's meta file when
     it ends and no such key while it runs. Only a background agent (its Agent call answered `async_launched`) or one a
     plugin started (no Agent call, no status) can still be running while the main agent audits; a synchronous one
-    answered `completed`, and a meta that says `false` is an agent that stopped."""
-    return a.finished is None and (a.status == "async_launched" or (a.started_by != "main" and a.status is None))
+    answered `completed`, and a meta that says `false` is an agent that stopped. One whose last event is STALE_SECONDS
+    before the session's end is no longer running (a past session read with --all, or an agent killed with it)."""
+    if a.finished is not None or not (a.status == "async_launched" or (a.started_by != "main" and a.status is None)):
+        return False
+    last = a.end or a.start or a.launched
+    if session_end and last and (T.seconds_between(last, session_end) or 0) > STALE_SECONDS:
+        return False
+    return True
 
 
 def deliverable_state(d: dict, running: bool = False) -> str:
@@ -580,7 +819,7 @@ def audit_run(a: T.AgentRun, cwd: Path, ctx: dict | None = None) -> dict:
     terms = brief_terms(brief)
     calls = a.work_calls
     has_transcript = bool(a.calls)
-    running = still_running(a)
+    running = still_running(a, ctx.get("session_end"))
     failed = [c for c in calls if c.ok is False]
     seen: dict[tuple, list] = {}
     for c in calls:
@@ -592,10 +831,11 @@ def audit_run(a: T.AgentRun, cwd: Path, ctx: dict | None = None) -> dict:
     mutating = [c.brief() for c in calls if c.tool in ("Bash", "Shell", "PowerShell")
                 and mutating_outside_scratch(str(c.input.get("command", "")), cwd, c.tool)]
     shell_cmds = [str(c.input.get("command", "")) for c in calls if c.tool in SHELL_TOOLS and c.ok is not False]
+    scripts = scripts_written(calls)
     deliver = []
     for d in terms["deliverables"]:
         path = resolve(d, cwd)
-        written_by_it = any(same_path(w, path, cwd) for w in writes) or any(shell_writes(cmd, d, path) for cmd in shell_cmds)
+        written_by_it = any(same_path(w, path, cwd) for w in writes) or any(shell_writes(cmd, d, path, cwd, scripts) for cmd in shell_cmds)
         deliver.append({"path": d, "exists": path.exists(), "written_by_agent": written_by_it if has_transcript else None})
     for d in deliver:
         d["state"] = deliverable_state(d, running)
@@ -845,7 +1085,7 @@ def budget_cell(r: dict) -> str:
     if not b:
         return "none"
     if b["unit"] == "turns":
-        return f"{b['n']} turns"
+        return f"{b['n']} turns per {b['per']}" if b.get("per") else f"{b['n']} turns"
     if b.get("per"):
         per = f"{b['n']} per {b['per']}"
         return f"{r['budget_limit']}: {per}" if r.get("budget_limit") is not None else per
@@ -860,7 +1100,7 @@ def deliverables_cell(r: dict) -> str:
     states = [d.get("state") or deliverable_state(d, running) for d in ds]
     cell_ = ", ".join(f"{Path(d['path']).name} {s}" for d, s in zip(ds, states))
     if len(ds) > 1 and all(d.get("written_by_agent") is not None for d in ds):
-        cell_ = f"{sum(1 for d in ds if d['written_by_agent'])} of {len(ds)} written by it: " + cell_
+        cell_ = f"{sum(1 for d in ds if d['written_by_agent'] and d.get('exists'))} of {len(ds)} written by it: " + cell_
     return cell_
 
 
@@ -954,7 +1194,7 @@ def main(argv=None) -> int:
         for x in sess.agents:
             before = [c for c in sess.calls if c.ts and x.launched and c.ts < x.launched and c.tool not in T.AGENT_TOOLS]
             skills = [str(c.input.get("skill")) for c in before if c.tool == "Skill" and c.input.get("skill")]
-            ctx = {"main_before": {norm_call(c) for c in before if c.tool in DISCOVERY_TOOLS},
+            ctx = {"session_end": sess.end, "main_before": {norm_call(c) for c in before if c.tool in DISCOVERY_TOOLS},
                    "skill": (f"{x.subagent_type.split(':')[0]} (plugin)" if x.started_by == "plugin" and ":" in x.subagent_type
                              else skills[-1] if skills else None), "board_facts": board_facts,
                    "board_in_use": bool(board_facts) or any(BOARD_GET_RE.search(str(c.input.get("command", ""))) or BOARD_ADD_RE.search(str(c.input.get("command", "")))
