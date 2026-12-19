@@ -180,7 +180,6 @@ def test_the_calls_cell_shows_the_total_budget(tmp_path, prompt, claims, other, 
     ("cat > /tmp/{name} <<'EOF'\n{{}}\nEOF", "a temp file with the card's name in another folder"),
     ("cat {path} > {path}.bak", "a backup next to the card is another file"),
     ("python3 - <<'E'\nif 2 > 1: print(open('{path}').read())\nE", "a > inside a script's code is no redirect"),
-    ("echo \"unbalanced > {path}", "a command that can't be parsed credits nothing"),
 ])
 def test_a_read_of_another_readers_card_is_not_a_write(tmp_path, read, why):
     row = A.audit_run(reader(tmp_path, [1], [2], read=read), tmp_path, {})
@@ -219,6 +218,7 @@ def test_a_card_the_agent_wrote_and_then_deleted_is_not_counted(tmp_path):
 # minute before (live, control); no session end known (as before).
 @pytest.mark.parametrize("gap,running,why", [
     (3 * 3600, False, "its last event 3 hours before the session ended: stopped, not running"),
+    (30 * 60, False, "exactly 30 minutes: the cutoff is inclusive (round 2, F10)"),
     (60, True, "a minute before the end: still running (control)"),
     (None, True, "no session end known: as before"),
 ])
@@ -310,3 +310,71 @@ def test_a_windows_script_written_then_run_counts():
     calls = [T.Call("s1", "Bash", {"command": f"cat > {script} <<'EOF'\nO = r\"{out}\"\nopen(O, 'w').write('[]')\nEOF"}, ok=True)]
     scripts = A.scripts_written(calls)
     assert A.shell_writes(f"python3 {script}", out, PureWindowsPath(out), None, scripts)
+
+
+
+# ---- 5. round 2 of the review of #293 (the fixes alone, 2026-12-19) -------------------------------------------------
+# The reading of a command is sure only when it knows every command in it; otherwise the plain match of before decides,
+# so the precise reading takes credit away only where it understood the whole command. Each row is one command (or two
+# calls) against the card {p} in folder {d}, with the audit's folder elsewhere ({cwd}). `True`: the agent wrote the card.
+def writes(tmp: Path, cmds: list[str], tool: str = "Bash") -> bool:
+    card = tmp / "run" / "cards" / "2.json"
+    cwd = tmp / "work"
+    fmt = lambda c: c.format(p=card, d=card.parent, cwd=cwd)
+    calls = [T.Call(f"c{i}", tool, {"command": fmt(c)}, ok=True) for i, c in enumerate(cmds)]
+    scripts = A.scripts_written(calls)
+    return any(A.shell_writes(fmt(c), str(card), card, cwd, scripts, tool) for c in cmds)
+
+
+ROUND2 = [
+    # what round 1 missed and the plain match had credited: each must still count
+    (["cat <<'EOF' > {p}\n{{}}\nEOF"], True, "F4: the here-doc before the redirect"),
+    (["tee {p} <<'EOF'\n{{}}\nEOF"], True, "F4: tee fed by a here-doc"),
+    (["cat <<'EOF' > /tmp/w.py\nopen('{p}', 'w').write('{{}}')\nEOF", "python3 /tmp/w.py"], True,
+     "F4: a script written with the here-doc first, run in the next call"),
+    (["python3 - <<'A'\nprint(1)\nA\ncat > /tmp/w2.py <<'B'\nopen('{p}', 'w').write('{{}}')\nB", "python3 /tmp/w2.py"], True,
+     "F4: an earlier here-doc doesn't take the script's body"),
+    (["cat > /tmp/run.sh <<'EOF'\necho {{}} > {p}\nEOF\nbash /tmp/run.sh"], True, "F4: a shell script written, then run"),
+    (["python3 - <<'E'\nimport os\np = '{p}'\nopen(p + '.tmp', 'w').write('{{}}')\nos.replace(p + '.tmp', p)\nE"], True,
+     "F5: the atomic write, os.replace"),
+    (["python3 - <<'E'\nfrom pathlib import Path\nPath('{p}.tmp').rename('{p}')\nE"], True, "F5: Path.rename"),
+    (["node -e \"require('fs').copyFileSync('/tmp/x', '{p}')\""], True, "F5: fs.copyFileSync"),
+    (["node -e \"const s = require('fs').createWriteStream('{p}')\""], True, "F5: createWriteStream"),
+    (["python3 - <<'E'\nfrom pathlib import Path\nwith Path('{p}').open('w') as f: f.write('{{}}')\nE"], True,
+     "F2: Path(p).open('w')"),
+    (["bash -lc \"echo {{}} > {p}\""], True, "F9: bash -lc"),
+    (["perl -pi -e 's/a/b/' {p}"], True, "F2: perl -pi"),
+    (["dd if=/tmp/x of={p}"], True, "F2: dd of="),
+    (["curl -s -o {p} https://example.invalid/x"], True, "F2: curl -o"),
+    (["wget -q -O {p} https://example.invalid/x"], True, "F2: wget -O"),
+    (["jq . /tmp/x | sponge {p}"], True, "F2: sponge"),
+    (["bash <<'EOF'\necho {{}} > {p}\nEOF"], True, "F2: a here-doc run by bash"),
+    (["grep x <<< hi\necho {{}} > {p}"], True, "F7: a here-string swallows no lines"),
+    (["python3 /opt/tools/emit.py {p} > /tmp/log"], True, "F2: an unknown script given the card: not sure, the plain match"),
+    (["echo \"unbalanced > {p}"], True, "a command that can't be parsed: the plain match, as before"),
+    # reads that must not count
+    (["cp {p} ."], False, "F1: a copy from the card into the current folder"),
+    (["cat {p} > ./2.json"], False, "F1: a read into ./2.json"),
+    (["cat > /tmp/w3.py <<'A'\nopen('{p}', 'w')\nA\npython3 - <<'B'\nprint(1)\nB"], False,
+     "F8: a script written but never run; only the running line's own here-doc is read"),
+    (["git show HEAD:x.json > /tmp/x.json && jq . {p} 2>/dev/null"], False, "a sure reading of readers and redirects"),
+]
+
+
+@pytest.mark.parametrize("cmds,wrote,why", ROUND2, ids=[r[2] for r in ROUND2])
+def test_round2_write_and_read_forms(tmp_path, cmds, wrote, why):
+    assert writes(tmp_path, cmds) is wrote, why
+
+
+def test_round2_powershell_keeps_the_plain_match(tmp_path):
+    """F3: PowerShell is not parsed as POSIX shell (a backslash is a separator there): the plain match decides."""
+    assert writes(tmp_path, ['"{{}}" > {d}\\2.json'], tool="PowerShell")
+    assert writes(tmp_path, ["Set-Content -Path {p} -Value '{{}}'"], tool="PowerShell")
+
+
+def test_round2_a_home_path_is_the_deliverable(tmp_path, monkeypatch):
+    """F6: the brief names `~/run/cards/2.json` and the agent writes `~/run/cards/2.json`; resolve() expands `~`."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    card = tmp_path / "run" / "cards" / "2.json"
+    assert A.shell_writes("cat > ~/run/cards/2.json <<'EOF'\n{}\nEOF", "~/run/cards/2.json", card, tmp_path)
+    assert not A.shell_writes("cat > ~/other/2.json <<'EOF'\n{}\nEOF", "~/run/cards/2.json", card, tmp_path)
