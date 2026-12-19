@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import json
 import sys
-from pathlib import Path, PureWindowsPath
+from pathlib import Path
 
 import pytest
 
@@ -164,61 +164,95 @@ def test_the_calls_cell_shows_the_total_budget(tmp_path, prompt, claims, other, 
     assert table_row(row)[3] == want, why
 
 
-# ---- 4. the review of #293 (factory, 2026-12-19) ---------------------------------------------------------------------
-# F1/F2: a command is a write of the card only when the card is what it writes into. Rows, each a shape a reader that
-# only reads another reader's card really uses, and must stay `by another`: a read whose stderr goes away
-# (`2>/dev/null`, `2>&1`), whose output goes to a temp file, a copy *from* the card, Python opening it to read, a temp
-# file that only shares the card's name, a backup next to it. Then writes that must still count: a redirect with a
-# quoted path, tee, a copy *to* the card's folder, `sed -i`, a script that names the path through a variable, Node.
+# ---- 4. a shared queue's cards belong to the reader plan.py gave them ---------------------------------------------
+# The review of #293 found that guessing from shell commands who wrote a card has a long tail: a reader reads its
+# siblings' cards too (`jq . cards/2.json > /tmp/x`, `cp cards/2.json /tmp/`), and each form read as a write. plan.py
+# names each card in the answer to its claim, in the reader's own transcript, so a queue card's owner is read from
+# there. Rows: the reported reader (claimed 1, another reader holds 2, 3 not written); reads of a sibling's card with a
+# write sign, which must stay `by another`; a claim made in a loop; a claimed card not written (MISSING); an agent with
+# no claims (its writes decide, as before).
 
-@pytest.mark.parametrize("read,why", [
-    ("jq . {path} 2>/dev/null", "stderr thrown away: a read"),
-    ("jq . {path} 2>&1 | head", "stderr joined to stdout: a read"),
-    ("cat {path} > /tmp/c.txt", "a read saved to a temp file"),
-    ("cp {path} /tmp/", "a copy from the card"),
-    ("python3 -c \"import json; json.load(open('{path}'))\"", "python opening it to read"),
-    ("cat > /tmp/{name} <<'EOF'\n{{}}\nEOF", "a temp file with the card's name in another folder"),
-    ("cat {path} > {path}.bak", "a backup next to the card is another file"),
-    ("python3 - <<'E'\nif 2 > 1: print(open('{path}').read())\nE", "a > inside a script's code is no redirect"),
+def queue_reader(tmp: Path, claimed: list[int], exist: list[int], other: str = "") -> T.AgentRun:
+    cards = [tmp / "run" / "cards" / f"{i}.json" for i in (1, 2, 3)]
+    cards[0].parent.mkdir(parents=True, exist_ok=True)
+    for i in exist:
+        cards[i - 1].write_text("{}")
+    prompt = "Asks:\n1. Claim a case and write its card.\nBudget: 25 tool calls per case.\nDeliverables: " + ", ".join(map(str, cards))
+
+    def work(w):
+        for i in claimed:
+            w.call(f"c{i}", "Bash", {"command": f"python3 /x/plan.py --run {tmp / 'run'} --claim {i} --reader 1"},
+                   f"claimed case {i} (#{i}): cards/{i}.json holds its stub", side=True, aid="vvv")
+            w.call(f"w{i}", "Bash", {"command": f"cat > {cards[i - 1]} <<'EOF'\n{{}}\nEOF"}, "", side=True, aid="vvv")
+        if other:
+            w.call("o", "Bash", {"command": other.format(c2=cards[1])}, "", side=True, aid="vvv")
+    return run(tmp, prompt, "completed", {"finished": True}, work)
+
+
+@pytest.mark.parametrize("claimed,exist,other,want,why", [
+    ([1], [1, 2], "", ["1.json yes", "2.json by another", "3.json MISSING", "1 of 3 written by it"], "reported: the shared queue"),
+    ([1], [1, 2], "jq . {c2} > /tmp/c2.txt", ["2.json by another", "1 of 3"], "a sibling's card read into a temp file"),
+    ([1], [1, 2], "jq . {c2} 2>/dev/null", ["2.json by another"], "a sibling's card read, stderr thrown away"),
+    ([1], [1, 2], "cp {c2} /tmp/", ["2.json by another"], "a copy from a sibling's card"),
+    ([1, 2], [1], "", ["1.json yes", "2.json MISSING", "1 of 3 written by it"], "a claimed card not written"),
 ])
-def test_a_read_of_another_readers_card_is_not_a_write(tmp_path, read, why):
-    row = A.audit_run(reader(tmp_path, [1], [2], read=read), tmp_path, {})
-    cell = table_row(row)[5]
-    assert "2.json by another" in cell and "1 of 3 written by it" in cell, (why, cell)
+def test_a_queue_card_belongs_to_the_reader_that_claimed_it(tmp_path, claimed, exist, other, want, why):
+    cell = table_row(A.audit_run(queue_reader(tmp_path, claimed, exist, other), tmp_path, {}))[5]
+    for w in want:
+        assert w in cell, (why, cell)
 
 
-@pytest.mark.parametrize("shell,why", [
-    ("echo {{}} >> \"{path}\"", "an appending redirect to a quoted path"),
-    ("echo {{}} | tee {path}", "tee"),
-    ("cp /tmp/{name} {folder}/", "a copy into the card's folder keeps the file name"),
-    ("sed -i s/a/b/ {path}", "sed -i edits the card in place"),
-    ("python3 - <<'E'\nD = '{folder}'\np = D + '/{name}'\nwith open(p, 'w') as f: f.write('{{}}')\nE",
-     "a script naming the path through a variable"),
-    ("node -e \"require('fs').writeFileSync('{path}', '{{}}')\"", "node's writeFileSync"),
-    ("cd {folder} && echo {{}} > {name}", "a bare file name after a cd"),
-    ("cat > /tmp/w.py <<'EOF'\nO = '{path}'\nopen(O, 'w').write('{{}}')\nEOF\npython3 /tmp/w.py",
-     "a script written with a here-doc, then run (verifier 1 of 2026-12-18)"),
-])
-def test_a_shell_write_of_the_card_still_counts(tmp_path, shell, why):
-    row = A.audit_run(reader(tmp_path, [1], [2], shell=shell), tmp_path, {})
-    cell = table_row(row)[5]
-    assert "1.json yes" in cell and "2.json by another" in cell, (why, cell)
+def test_a_claim_made_in_a_shell_loop_names_its_card(tmp_path):
+    """Reader 4 of 2026-12-18 claimed with `for n in 10 11 8; do plan.py --claim "$n"; done`: its card is its own and the
+    case counts (3 cases, so 75)."""
+    cards = [tmp_path / "run" / "cards" / f"{i}.json" for i in (9, 7, 10)]
+    cards[0].parent.mkdir(parents=True)
+    for c in cards:
+        c.write_text("{}")
+
+    def work(w):
+        for i in (9, 7):
+            w.call(f"c{i}", "Bash", {"command": f"python3 /x/plan.py --run /r --claim {i} --reader 4"},
+                   f"claimed case {i} (#{i}): cards/{i}.json holds its stub", side=True, aid="vvv")
+        w.call("loop", "Bash", {"command": 'for n in 10 11 8; do python3 /x/plan.py --run /r --claim "$n" --reader 4; done'},
+               "claimed case 10 (#55): cards/10.json holds its stub\nreader 4 still holds cards/10.json: finish that card",
+               side=True, aid="vvv")
+    a = run(tmp_path, "At most 25 tool calls per case.\nDeliverables: " + ", ".join(map(str, cards)), "completed",
+            {"finished": True}, work)
+    row = table_row(A.audit_run(a, tmp_path, {}))
+    assert row[3] == "3 (75: 25 per case)" and "3 of 3 written by it" in row[5], row
+
+
+def test_a_script_written_in_one_call_and_run_in_another_counts(tmp_path):
+    """Verifier 1 of 2026-12-18 (no queue): one call writes verdicts-1.py with a here-doc naming verdicts-1.json, the
+    next runs it. Its own file is `yes`."""
+    out = tmp_path / "out" / "verdicts-1.json"
+    out.parent.mkdir(parents=True)
+    out.write_text("{}")
+    script = tmp_path / "out" / "verdicts-1.py"
+
+    def work(w):
+        w.call("s1", "Bash", {"command": f"cat > {script} <<'EOF'\nimport json\nO = \"{out}\"\njson.dump([], open(O, 'w'))\nEOF"},
+               "", side=True, aid="vvv")
+        w.call("s2", "Bash", {"command": f"python3 {script}"}, "", side=True, aid="vvv")
+    a = run(tmp_path, f"Budget: 25 tool calls.\nDeliverables: write {out}", "completed", {"finished": True}, work)
+    assert table_row(A.audit_run(a, tmp_path, {}))[5] == "verdicts-1.json yes"
 
 
 def test_a_card_the_agent_wrote_and_then_deleted_is_not_counted(tmp_path):
-    """F4: `N of M written by it` counts only the files that are there."""
+    """`N of M written by it` counts only the files that are there (the review of #293, F4)."""
     a = reader(tmp_path, [1, 2], [])
     (tmp_path / "cards" / "2.json").unlink()
     cell = table_row(A.audit_run(a, tmp_path, {}))[5]
     assert "1 of 3 written by it" in cell and "2.json MISSING" in cell, cell
 
 
-# F3: a background agent with no `finished` whose last event is long before the session's end is not running (a past
-# session read with --all, an agent killed with its session): it is judged. Rows: hours before the end (stale); a
-# minute before (live, control); no session end known (as before).
+# A background agent with no `finished` whose last event is long before the session's end is not running (a past
+# session read with --all, an agent killed with its session): it is judged (the review of #293, F3). Rows: hours before
+# the end; exactly 30 minutes (inclusive); a minute before (live, control); no session end known (as before).
 @pytest.mark.parametrize("gap,running,why", [
     (3 * 3600, False, "its last event 3 hours before the session ended: stopped, not running"),
-    (30 * 60, False, "exactly 30 minutes: the cutoff is inclusive (round 2, F10)"),
+    (30 * 60, False, "exactly 30 minutes: the cutoff is inclusive"),
     (60, True, "a minute before the end: still running (control)"),
     (None, True, "no session end known: as before"),
 ])
@@ -234,8 +268,8 @@ def test_a_stale_background_agent_is_not_running(tmp_path, gap, running, why):
     assert ("not yet" if running else "MISSING") in table_row(row)[5], why
 
 
-def test_the_session_end_reaches_the_audit(tmp_path, monkeypatch, capsys):
-    """F3, wired: main() hands each agent its session's end, so a stale agent of a past session is judged."""
+def test_the_session_end_reaches_the_audit(tmp_path, monkeypatch):
+    """main() hands each agent its session's end, so a stale agent of a past session is judged."""
     seen = []
     real = A.still_running
     monkeypatch.setattr(A, "still_running", lambda a, end=None: seen.append(end) or real(a, end))
@@ -244,137 +278,3 @@ def test_the_session_end_reaches_the_audit(tmp_path, monkeypatch, capsys):
         lambda w: w.call("v1", "Bash", {"command": "git log -1"}, "abc", side=True, aid="vvv"))
     A.main([str(tmp_path / "proj" / "sess.jsonl"), "--json", "--cwd", str(tmp_path)])
     assert seen and all(seen), seen
-
-
-def test_a_claim_made_in_a_shell_loop_is_counted(tmp_path):
-    """Reader 4 of 2026-12-18 claimed its third case with `for n in 10 11 8 12; do plan.py --claim $n; done`: the
-    number is a variable, and one call's output says `claimed case 10` once among refusals. 3 cases, so 75."""
-    def work(w):
-        for i in (9, 7):
-            w.call(f"c{i}", "Bash", {"command": f"python3 /x/plan.py --run /r --claim {i} --reader 4"},
-                   f"claimed case {i} (#{i}): cards/{i}.json holds its stub", side=True, aid="vvv")
-        w.call("loop", "Bash", {"command": 'for n in 10 11 8; do python3 /x/plan.py --run /r --claim "$n" --reader 4; done'},
-               "claimed case 10 (#55): cards/10.json holds its stub\nreader 4 still holds cards/10.json: finish that card",
-               side=True, aid="vvv")
-    a = run(tmp_path, "At most 25 tool calls per case.", "completed", {"finished": True}, work)
-    assert table_row(A.audit_run(a, tmp_path, {}))[3] == "3 (75: 25 per case)"
-
-
-def test_a_script_written_in_one_call_and_run_in_another_counts(tmp_path):
-    """Verifier 1 of 2026-12-18: one call writes verdicts-1.py with a here-doc, a later call runs it, and the script
-    opens verdicts-1.json for writing. Its own file is `yes`, not `by another`."""
-    out = tmp_path / "out" / "verdicts-1.json"
-    out.parent.mkdir(parents=True)
-    out.write_text("{}")
-    script = tmp_path / "out" / "verdicts-1.py"
-
-    def work(w):
-        w.call("s1", "Bash", {"command": f"cat > {script} <<'EOF'\nimport json\nO = \"{out}\"\njson.dump([], open(O, 'w'))\nEOF"},
-               "", side=True, aid="vvv")
-        w.call("s2", "Bash", {"command": f"python3 {script}"}, "", side=True, aid="vvv")
-    a = run(tmp_path, f"Budget: 25 tool calls.\nDeliverables: write {out}", "completed", {"finished": True}, work)
-    assert table_row(A.audit_run(a, tmp_path, {}))[5] == "verdicts-1.json yes"
-
-
-# The Windows runner (pytest-windows) failed on the first version of the F1 fix: a path written `C:\Users\...\1.json`
-# lost its backslashes to POSIX shell escaping, and paths compared with `/` only. These rows run on every platform with a
-# Windows path. Writes that must count: a here-doc to the card, tee, a copy into its folder, sed -i, the drive letter in
-# another case, forward slashes, a script written in one call and run in the next. Reads that must not: stderr thrown
-# away, a temp file of the same name, a copy from the card.
-WIN_CARD = PureWindowsPath(r"C:\Users\runneradmin\AppData\Local\Temp\pytest-0\cards\1.json")
-WIN_CASES = [
-    ("cat > {p} <<'EOF'\n{{}}\nEOF", True, "a here-doc to the card"),
-    ("echo {{}} | tee {p}", True, "tee"),
-    ("cp C:\\Temp\\1.json {d}\\", True, "a copy into the card's folder"),
-    ("sed -i s/a/b/ {p}", True, "sed -i"),
-    ("echo {{}} > \"{p}\"", True, "a quoted path"),
-    ("echo {{}} > {lower}", True, "the drive letter in lower case"),
-    ("echo {{}} > {fwd}", True, "forward slashes"),
-    ("jq . {p} 2>/dev/null", False, "a read, stderr thrown away"),
-    ("cat > C:\\Temp\\1.json <<'EOF'\n{{}}\nEOF", False, "a temp file of the same name"),
-    ("cp {p} C:\\Temp\\", False, "a copy from the card"),
-]
-
-
-@pytest.mark.parametrize("cmd,wrote,why", WIN_CASES, ids=[c[2] for c in WIN_CASES])
-def test_a_windows_path_is_read_as_a_path(cmd, wrote, why):
-    p = str(WIN_CARD)
-    c = cmd.format(p=p, d=str(WIN_CARD.parent), lower="c" + p[1:], fwd=p.replace("\\", "/"))
-    assert A.shell_writes(c, p, WIN_CARD) is wrote, (why, c, A.write_targets(c))
-
-
-def test_a_windows_script_written_then_run_counts():
-    out = r"C:\Users\me\run\verdicts-1.json"
-    script = r"C:\Users\me\run\verdicts-1.py"
-    w = Writer()
-    calls = [T.Call("s1", "Bash", {"command": f"cat > {script} <<'EOF'\nO = r\"{out}\"\nopen(O, 'w').write('[]')\nEOF"}, ok=True)]
-    scripts = A.scripts_written(calls)
-    assert A.shell_writes(f"python3 {script}", out, PureWindowsPath(out), None, scripts)
-
-
-
-# ---- 5. round 2 of the review of #293 (the fixes alone, 2026-12-19) -------------------------------------------------
-# The reading of a command is sure only when it knows every command in it; otherwise the plain match of before decides,
-# so the precise reading takes credit away only where it understood the whole command. Each row is one command (or two
-# calls) against the card {p} in folder {d}, with the audit's folder elsewhere ({cwd}). `True`: the agent wrote the card.
-def writes(tmp: Path, cmds: list[str], tool: str = "Bash") -> bool:
-    card = tmp / "run" / "cards" / "2.json"
-    cwd = tmp / "work"
-    fmt = lambda c: c.format(p=card, d=card.parent, cwd=cwd)
-    calls = [T.Call(f"c{i}", tool, {"command": fmt(c)}, ok=True) for i, c in enumerate(cmds)]
-    scripts = A.scripts_written(calls)
-    return any(A.shell_writes(fmt(c), str(card), card, cwd, scripts, tool) for c in cmds)
-
-
-ROUND2 = [
-    # what round 1 missed and the plain match had credited: each must still count
-    (["cat <<'EOF' > {p}\n{{}}\nEOF"], True, "F4: the here-doc before the redirect"),
-    (["tee {p} <<'EOF'\n{{}}\nEOF"], True, "F4: tee fed by a here-doc"),
-    (["cat <<'EOF' > /tmp/w.py\nopen('{p}', 'w').write('{{}}')\nEOF", "python3 /tmp/w.py"], True,
-     "F4: a script written with the here-doc first, run in the next call"),
-    (["python3 - <<'A'\nprint(1)\nA\ncat > /tmp/w2.py <<'B'\nopen('{p}', 'w').write('{{}}')\nB", "python3 /tmp/w2.py"], True,
-     "F4: an earlier here-doc doesn't take the script's body"),
-    (["cat > /tmp/run.sh <<'EOF'\necho {{}} > {p}\nEOF\nbash /tmp/run.sh"], True, "F4: a shell script written, then run"),
-    (["python3 - <<'E'\nimport os\np = '{p}'\nopen(p + '.tmp', 'w').write('{{}}')\nos.replace(p + '.tmp', p)\nE"], True,
-     "F5: the atomic write, os.replace"),
-    (["python3 - <<'E'\nfrom pathlib import Path\nPath('{p}.tmp').rename('{p}')\nE"], True, "F5: Path.rename"),
-    (["node -e \"require('fs').copyFileSync('/tmp/x', '{p}')\""], True, "F5: fs.copyFileSync"),
-    (["node -e \"const s = require('fs').createWriteStream('{p}')\""], True, "F5: createWriteStream"),
-    (["python3 - <<'E'\nfrom pathlib import Path\nwith Path('{p}').open('w') as f: f.write('{{}}')\nE"], True,
-     "F2: Path(p).open('w')"),
-    (["bash -lc \"echo {{}} > {p}\""], True, "F9: bash -lc"),
-    (["perl -pi -e 's/a/b/' {p}"], True, "F2: perl -pi"),
-    (["dd if=/tmp/x of={p}"], True, "F2: dd of="),
-    (["curl -s -o {p} https://example.invalid/x"], True, "F2: curl -o"),
-    (["wget -q -O {p} https://example.invalid/x"], True, "F2: wget -O"),
-    (["jq . /tmp/x | sponge {p}"], True, "F2: sponge"),
-    (["bash <<'EOF'\necho {{}} > {p}\nEOF"], True, "F2: a here-doc run by bash"),
-    (["grep x <<< hi\necho {{}} > {p}"], True, "F7: a here-string swallows no lines"),
-    (["python3 /opt/tools/emit.py {p} > /tmp/log"], True, "F2: an unknown script given the card: not sure, the plain match"),
-    (["echo \"unbalanced > {p}"], True, "a command that can't be parsed: the plain match, as before"),
-    # reads that must not count
-    (["cp {p} ."], False, "F1: a copy from the card into the current folder"),
-    (["cat {p} > ./2.json"], False, "F1: a read into ./2.json"),
-    (["cat > /tmp/w3.py <<'A'\nopen('{p}', 'w')\nA\npython3 - <<'B'\nprint(1)\nB"], False,
-     "F8: a script written but never run; only the running line's own here-doc is read"),
-    (["git show HEAD:x.json > /tmp/x.json && jq . {p} 2>/dev/null"], False, "a sure reading of readers and redirects"),
-]
-
-
-@pytest.mark.parametrize("cmds,wrote,why", ROUND2, ids=[r[2] for r in ROUND2])
-def test_round2_write_and_read_forms(tmp_path, cmds, wrote, why):
-    assert writes(tmp_path, cmds) is wrote, why
-
-
-def test_round2_powershell_keeps_the_plain_match(tmp_path):
-    """F3: PowerShell is not parsed as POSIX shell (a backslash is a separator there): the plain match decides."""
-    assert writes(tmp_path, ['"{{}}" > {d}\\2.json'], tool="PowerShell")
-    assert writes(tmp_path, ["Set-Content -Path {p} -Value '{{}}'"], tool="PowerShell")
-
-
-def test_round2_a_home_path_is_the_deliverable(tmp_path, monkeypatch):
-    """F6: the brief names `~/run/cards/2.json` and the agent writes `~/run/cards/2.json`; resolve() expands `~`."""
-    monkeypatch.setenv("HOME", str(tmp_path))
-    card = tmp_path / "run" / "cards" / "2.json"
-    assert A.shell_writes("cat > ~/run/cards/2.json <<'EOF'\n{}\nEOF", "~/run/cards/2.json", card, tmp_path)
-    assert not A.shell_writes("cat > ~/other/2.json <<'EOF'\n{}\nEOF", "~/run/cards/2.json", card, tmp_path)

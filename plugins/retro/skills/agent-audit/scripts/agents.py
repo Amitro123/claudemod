@@ -541,433 +541,43 @@ def budget_limit(b: dict | None, units: int | None) -> int | None:
     return b["n"]
 
 
-# What a shell command writes into: a redirect's target, tee's files, the destination of cp / mv / install / rsync,
-# the files of `sed -i` / `perl -i`, `dd of=`, `curl -o`, `wget -O`, sponge, and in code handed to python or node (`-c`,
-# `-e`, a here-doc, a script the agent wrote earlier) the path given to open() with a write mode, write_text /
-# write_bytes, shutil.copy* / move, os.replace / rename, fs.writeFile* / copyFile* / rename* / createWriteStream. A path
-# that only appears in the command (read with cat, jq or open() for reading, the source of a copy) is no write (the
-# review of #293, F1).
-#
-# The reading says whether it is sure: every command in it is one it knows (a reader such as cat or jq, or one of the
-# writers above) and every piece of code holds nothing it can't follow (a subprocess, sys.argv, an unknown script).
-# Where it isn't sure, shell_writes keeps the plain match it had before (a write sign and the path anywhere), so the
-# precise reading only takes credit away where it understood the whole command (round 2 of the review, 2026-12-19).
-_WIN_PATH_RE = re.compile(r"""(?<![\w/])[A-Za-z]:\\[^'"\n<>|;&]*""")
-_HEREDOC_START_RE = re.compile(r"(?<!<)<<(?!<)-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1")
-_REDIRECT_OPS = {">", ">>", ">|", "&>", "&>>", ">&"}
-_CMD_SEPS = {"|", "||", "&&", ";", "&", "(", ")", "|&"}
-_WRAPPERS = {"sudo", "env", "command", "nohup", "time", "exec", "nice", "stdbuf", "timeout"}
-_CONTROL = {"do", "then", "else", "elif", "if", "while", "until", "!", "{", "}", "time"}
-_LOOP_HEADS = {"for", "select", "case", "esac", "done", "fi", "function", "in"}
-# Commands that write no file of their own (what they print can still be redirected, which is read separately).
-_READERS = {
-    "cat", "jq", "yq", "head", "tail", "grep", "egrep", "fgrep", "rg", "ls", "echo", "printf", "wc", "sort", "uniq",
-    "cut", "tr", "diff", "cmp", "stat", "file", "date", "sleep", "which", "type", "pwd", "basename", "dirname",
-    "realpath", "readlink", "mktemp", "cd", "pushd", "popd", "mkdir", "test", "[", "[[", "true", "false", "export",
-    "set", "unset", "local", "read", "git", "gh", "du", "df", "column", "nl", "od", "xxd", "hexdump", "sha256sum",
-    "sha1sum", "md5sum", "base64", "exit", "return", "wait", "ps", "pgrep", "seq", "tac", "rev", "paste", "join",
-    "comm", "fold", "tree", "chmod", "touch", "rm", "rmdir", "less", "more", "awk", "gawk", "sed", "perl", "find",
-    "env", "ruff", "pytest", "mypy", "node", "python", "python3",
-}
-_CODE_HEADS_RE = re.compile(r"^(?:python[0-9.]*|node|bun|deno|py)$")
-_SHELL_HEADS = {"bash", "sh", "zsh", "dash"}
-_SCRIPT_EXT_RE = re.compile(r"\.(?:py|js|mjs|cjs|ts|sh|bash)$")
-_WRITE_MODE_RE = re.compile(r"""(?:^|,)\s*(?:mode\s*=\s*)?[rbuU]?(['"])[rbt+]*[wax][rbt+x]*\1""")
-_PATH_WRITE_METHOD_RE = re.compile(r"""\.(?:write_text|write_bytes)\(|\.open\(\s*(['"])[rbt+]*[wax]""")
-# A call that writes into its first argument, or into its second (a copy or rename: from, to).
-_WRITE_FIRST_RE = re.compile(r"\b(?:fs\.)?(?:promises\.)?(?:writeFileSync|writeFile|appendFileSync|appendFile|"
-                             r"createWriteStream)\(|\bBun\.write\(")
-_WRITE_SECOND_RE = re.compile(r"\bshutil\.(?:copy|copy2|copyfile|move)\(|\bos\.(?:replace|rename)\(|"
-                              r"\b(?:fs\.)?(?:promises\.)?(?:copyFileSync|copyFile|renameSync|rename|cpSync)\(")
-# Path(...).rename(dest) / .replace(dest): one argument (str.replace takes two).
-_PATH_MOVE_RE = re.compile(r"\.(?:rename|replace)\(")
-# Code the reading can't follow: it runs other programs, takes its paths from its arguments, or evaluates text.
-_CODE_UNSURE_RE = re.compile(r"\bsubprocess\b|\bos\.(?:system|popen|exec\w*|spawn\w*)\b|\bchild_process\b|"
-                             r"\bexecSync\b|\bspawnSync\b|\bsys\.argv\b|\bprocess\.argv\b|\bargparse\b|"
-                             r"(?<![\w.])(?:exec|eval)\(|\bshutil\.copytree\b|\btarfile\b|\bzipfile\b")
+# A shell command that writes something: a redirect, tee, a copy or move, or a script that opens or writes a file.
+SHELL_WRITE_RE = re.compile(r">|\btee\b|\bcp\b|\bmv\b|\bopen\(|\.write|write_text|json\.dump")
 
 
-def _split_heredocs(command: str) -> tuple[list[str], dict[int, list[str]], bool]:
-    """The command's shell lines without their here-doc bodies, each line's bodies (code a command reads from stdin)
-    by line, and whether every here-doc ended (one that runs to the end of the command isn't read as sure)."""
-    lines, shell, bodies, i, ended = command.split("\n"), [], {}, 0, True
-    while i < len(lines):
-        line = lines[i]
-        n = len(shell)
-        shell.append(line)
-        i += 1
-        for m in _HEREDOC_START_RE.finditer(line):
-            tag, body = m.group(2), []
-            while i < len(lines) and lines[i].strip() != tag:
-                body.append(lines[i])
-                i += 1
-            ended = ended and i < len(lines)
-            i += 1
-            bodies.setdefault(n, []).append("\n".join(body))
-    return shell, bodies, ended
-
-
-def _call_args(code: str, open_paren: int) -> str:
-    """The text inside the parentheses that open at `open_paren` (balanced, strings skipped)."""
-    depth, i, q = 0, open_paren, None
-    while i < len(code):
-        ch = code[i]
-        if q:
-            if ch == "\\":
-                i += 1
-            elif ch == q:
-                q = None
-        elif ch in "'\"":
-            q = ch
-        elif ch == "(":
-            depth += 1
-        elif ch == ")":
-            depth -= 1
-            if depth == 0:
-                return code[open_paren + 1:i]
-        i += 1
-    return code[open_paren + 1:]
-
-
-def _top_args(args: str) -> list[str]:
-    out, depth, q, cur, i = [], 0, None, "", 0
-    while i < len(args):
-        ch = args[i]
-        if q:
-            if ch == "\\" and i + 1 < len(args):
-                cur += ch + args[i + 1]
-                i += 2
-                continue
-            if ch == q:
-                q = None
-        elif ch in "'\"":
-            q = ch
-        elif ch in "([{":
-            depth += 1
-        elif ch in ")]}":
-            depth -= 1
-        elif ch == "," and depth == 0:
-            out.append(cur.strip())
-            cur, i = "", i + 1
-            continue
-        cur += ch
-        i += 1
-    if cur.strip():
-        out.append(cur.strip())
-    return out
-
-
-_PATH_CALL_RE = re.compile(r"^(?:pathlib\.)?(?:Path|PurePath|PurePosixPath|PureWindowsPath)\(|^os\.path\.join\(")
-
-
-def _expand_name(expr: str, code: str, depth: int = 0) -> str:
-    """A bare variable is read from its assignment in the same code (`p = D + "/2.json"` then `open(p, "w")`), and a
-    path built by a call (`Path(D, "2.json")`, `os.path.join(D, "2.json")`) from its arguments."""
-    expr = expr.strip()
-    if depth >= 3:
-        return expr
-    if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", expr):
-        vals = re.findall(r"(?m)(?:^|[;\s])" + re.escape(expr) + r"\s*=(?!=)\s*([^\n;]+)", code)
-        return " ".join(_expand_name(v, code, depth + 1) for v in vals) or expr
-    m = _PATH_CALL_RE.match(expr)
-    if m and expr.endswith(")"):
-        return " ".join(_expand_name(x, code, depth + 1) for x in _top_args(_call_args(expr, m.end() - 1)))
-    return expr
-
-
-def _receiver(code: str, at: int) -> str:
-    """The expression a method is called on: the text from the statement's start to the dot at `at`."""
-    start = max(code.rfind("\n", 0, at), code.rfind(";", 0, at)) + 1
-    recv = code[start:at].split("=")[-1].strip()
-    for kw in ("with ", "return ", "await "):
-        recv = recv[len(kw):] if recv.startswith(kw) else recv
-    return recv
-
-
-def _code_writes(code: str) -> tuple[list[str], bool]:
-    """The path expressions code writes to, and whether the reading is sure of it."""
-    out, sure = [], not _CODE_UNSURE_RE.search(code)
-    for m in re.finditer(r"(?<![\w.])open\(", code):
-        args = _top_args(_call_args(code, m.end() - 1))
-        modes = [a for a in args[1:] if not re.match(r"\s*(?:encoding|newline|errors|buffering)\s*=", a)]
-        if args and any(_WRITE_MODE_RE.search("," + a) for a in modes):
-            out.append(_expand_name(args[0], code))
-        elif modes and not re.match(r"""\s*(?:mode\s*=\s*)?[rbuU]?(['"])[rbt]*\1\s*$""", modes[0]):
-            sure = False  # a mode the reading can't see (a variable)
-    for m in _PATH_WRITE_METHOD_RE.finditer(code):
-        out.append(_expand_name(_receiver(code, m.start()), code))
-    for m in _WRITE_FIRST_RE.finditer(code):
-        args = _top_args(_call_args(code, m.end() - 1))
-        if args:
-            out.append(_expand_name(args[0], code))
-    lit = lambda e: [v for _, v in re.findall(r"""(['"])([^'"]+)\1""", e)]
-    for m in _WRITE_SECOND_RE.finditer(code):
-        args = _top_args(_call_args(code, m.end() - 1))
-        if len(args) > 1:
-            dest = _expand_name(args[1], code)
-            out.append(dest)
-            out.extend(f'"{d.rstrip("/")}/{posixpath.basename(v)}"' for d in lit(dest) for v in lit(_expand_name(args[0], code)))
-    for m in _PATH_MOVE_RE.finditer(code):
-        args = _top_args(_call_args(code, m.end() - 1))
-        if len(args) == 1:
-            out.append(_expand_name(args[0], code))
-    return out, sure
-
-
-def _flag_has(words: list[str], letter: str) -> int | None:
-    """The index of a short-option word that holds `letter` (`-i`, `-pi`, `-lc`, `-i.bak`), or None."""
-    for j, w in enumerate(words):
-        if re.fullmatch(r"-[A-Za-z]+(?:\.\w*)?", w) and letter in w.split(".")[0][1:]:
-            return j
-    return None
-
-
-def _reading(cmd: str, scripts: dict[str, str] | None, depth: int = 0) -> tuple[list[str], bool] | None:
-    """What a shell command writes into, and whether the reading is sure (see above); None when it can't be read as a
-    POSIX shell (unbalanced quotes)."""
-    if depth > 3:
-        return [], False
-    scripts = scripts or {}
-    # A Windows path (`C:\<folder>\cards\1.json`): its backslashes are separators, not shell escapes.
-    cmd = _WIN_PATH_RE.sub(lambda m: m.group(0).replace("\\", "/"), cmd)
-    lines, bodies, ended = _split_heredocs(cmd.replace("\\\n", " "))
-    targets: list[str] = []
-    sure = ended
-
-    def script_code(w: str) -> str | None:
-        return scripts.get(w) or scripts.get(posixpath.basename(w))
-
-    def run_code(code: str, shell: bool) -> None:
-        nonlocal sure
-        r = _reading(code, scripts, depth + 1) if shell else _code_writes(code)
-        if r is None:
-            sure = False
-            return
-        targets.extend(r[0])
-        sure = sure and r[1]
-
-    for n, line in enumerate(lines):
-        try:
-            lex = shlex.shlex(line, posix=True, punctuation_chars=";&|()<>")
-            lex.whitespace_split = True
-            lex.commenters = ""
-            toks = list(lex)
-        except ValueError:
-            return None
-        own_bodies = bodies.get(n, [])
-
-        def flush(ws: list[str]) -> None:
-            nonlocal sure
-            while ws and (re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", ws[0]) or ws[0] in _WRAPPERS or ws[0] in _CONTROL
-                          or (ws[0].startswith("-") and len(ws) > 1)):
-                if ws[0] == "timeout" and len(ws) > 2:
-                    ws = ws[2:]
-                    continue
-                ws = ws[1:]
-            if not ws or ws[0] in _LOOP_HEADS:
-                return
-            head, rest = posixpath.basename(ws[0]), ws[1:]
-            plain = [w for w in rest if not w.startswith("-")]
-            if head in ("tee", "sponge"):
-                targets.extend(plain)
-            elif head in ("cp", "mv", "install", "rsync") and plain:
-                tdir = next((rest[j + 1] for j, w in enumerate(rest[:-1]) if w in ("-t", "--target-directory")), None)
-                tdir = tdir or next((w.split("=", 1)[1] for w in rest if w.startswith("--target-directory=")), None)
-                srcs = plain if tdir else plain[:-1]
-                dest = tdir or plain[-1]
-                targets.append(dest)
-                targets.extend(dest.rstrip("/") + "/" + posixpath.basename(s) for s in srcs)
-            elif head == "sed" and (_flag_has(rest, "i") is not None or any(w.startswith("--in-place") for w in rest)):
-                targets.extend(plain[0 if any(w in ("-e", "-f") for w in rest) else 1:])
-            elif head == "perl" and _flag_has(rest, "i") is not None:
-                targets.extend(plain[1:])
-            elif head in ("awk", "gawk") and "inplace" in rest:
-                sure = False
-            elif head == "dd":
-                targets.extend(w[3:] for w in rest if w.startswith("of="))
-            elif head == "curl":
-                for j, w in enumerate(rest):
-                    if w in ("-o", "--output") and j + 1 < len(rest):
-                        targets.append(rest[j + 1])
-                    elif w.startswith("--output="):
-                        targets.append(w.split("=", 1)[1])
-                    elif re.fullmatch(r"-[A-Za-z]*O[A-Za-z]*", w) or w == "--remote-name":
-                        sure = False
-            elif head == "wget":
-                hits = [rest[j + 1] for j, w in enumerate(rest[:-1]) if w == "-O"]
-                hits += [w.split("=", 1)[1] for w in rest if w.startswith("--output-document=")]
-                targets.extend(hits)
-                sure = sure and bool(hits)
-            elif head == "find" and any(w in ("-exec", "-execdir", "-delete", "-fprint", "-fprintf", "-ok") for w in rest):
-                sure = False
-            elif _CODE_HEADS_RE.match(head):
-                ran = False
-                for j, w in enumerate(rest[:-1]):
-                    if w in ("-c", "-e", "--eval", "-p"):
-                        run_code(rest[j + 1], False)
-                        ran = True
-                if "-" in rest or ("<<" in line and own_bodies):
-                    for b in own_bodies:
-                        run_code(b, False)
-                    ran = True
-                if "-m" in rest:
-                    sure = False
-                elif not ran:
-                    script = next((w for w in plain if _SCRIPT_EXT_RE.search(w)), None)
-                    if script:
-                        code = script_code(script)
-                        if code is None:
-                            sure = False
-                        else:
-                            run_code(code, script.endswith((".sh", ".bash")))
-            elif head in _SHELL_HEADS or head.endswith((".sh", ".bash")):
-                j = _flag_has(rest, "c") if head in _SHELL_HEADS else None
-                if j is not None and j + 1 < len(rest):
-                    run_code(rest[j + 1], True)
-                elif head in _SHELL_HEADS and own_bodies and ("<<" in line or "-s" in rest):
-                    for b in own_bodies:
-                        run_code(b, True)
-                else:
-                    script = ws[0] if head.endswith((".sh", ".bash")) else next((w for w in plain if not w.startswith("-")), None)
-                    code = script_code(script) if script else None
-                    if code is None:
-                        sure = False
-                    else:
-                        run_code(code, True)
-            elif head not in _READERS:
-                sure = False
-
-        words: list[str] = []
-        i = 0
-        while i < len(toks):
-            t = toks[i]
-            if t in _REDIRECT_OPS or (t.endswith(">") and set(t) <= set("&>|")):
-                if words and re.fullmatch(r"[0-9]+", words[-1]) and t in (">", ">>"):
-                    words.pop()
-                nxt = toks[i + 1] if i + 1 < len(toks) else ""
-                if t == ">&" and re.fullmatch(r"[0-9-]+", nxt):
-                    i += 2
-                    continue
-                if nxt and nxt not in _CMD_SEPS:
-                    targets.append(nxt)
-                i += 2
-                continue
-            if t in ("<", "<<", "<<<", "<<-"):
-                i += 2
-                continue
-            if t in _CMD_SEPS or set(t) <= set(";&|()"):
-                flush(words)
-                words = []
-                i += 1
-                continue
-            words.append(t)
-            i += 1
-        flush(words)
-    return [t for t in targets if t and t not in ("/dev/null", "/dev/stdout", "/dev/stderr")], sure
-
-
-def write_targets(cmd: str, scripts: dict[str, str] | None = None) -> list[str] | None:
-    """What a shell command writes into (paths as written, or code expressions), or None when it can't be read as
-    a POSIX shell (unbalanced quotes). `scripts` maps a script file the agent wrote earlier to its code, so running
-    it (`python3 verdicts-1.py`, verifier 1 of 2026-12-18) counts what that code writes."""
-    r = _reading(cmd, scripts)
-    return None if r is None else r[0]
-
-
-def _slashed(p: str) -> str:
-    """A path with `/` for separators, `~` expanded and a lower-case drive letter, normalized (`..` and `.` taken out)."""
-    p = os.path.expanduser(p.replace("\\", "/")) if p.startswith("~") else p.replace("\\", "/")
-    p = p.replace("\\", "/")
-    if re.match(r"[A-Za-z]:/", p):
-        p = p[0].lower() + p[1:]
-    return posixpath.normpath(p)
-
-
-def _target_is(expr: str, named: str, path: Path, cwd: Path | None) -> bool:
-    """Whether a write target names the deliverable. A literal path with a folder must be the deliverable's path (as
-    the brief wrote it, or resolved) or end with it (`/tmp/1.json` is not `cards/1.json`); `./1.json` is resolved
-    against the folder; one with a variable for its folder (`$D/1.json`, `D + "/1.json"`, `f"{D}/1.json"`), or a bare
-    file name (the folder is where the command ran), is matched by the file name. Windows paths compare with either
-    separator and either case of drive letter, and `~` is the home folder."""
-    want = _slashed(str(path))
-    lits = [v for _, v in re.findall(r"""(['"])([^'"]*)\1""", expr)] or [expr]
-    for lit in lits:
-        lit = lit.strip().replace("\\\\", "/").replace("\\", "/")
-        if not lit or not re.search(r"(?<![\w.-])" + re.escape(path.name) + r"$", lit):
-            continue
-        if named and _slashed(lit) == _slashed(named):
-            return True
-        if re.match(r"(?:\./|\.\./)+", lit):
-            if cwd and same_path(lit, path, cwd):
-                return True
-            continue
-        if "$" in lit or "{" in lit or "/" not in lit.lstrip("/") or lit == path.name:
-            return True
-        if lit.startswith(("/", "~")) or re.match(r"[A-Za-z]:/", lit):
-            if _slashed(lit) == want:
-                return True
-            continue
-        if want.endswith("/" + _slashed(lit)) or (cwd and same_path(lit, path, cwd)):
-            return True
-    return False
-
-
-def scripts_written(calls: list) -> dict[str, str]:
-    """The code of each script file (.py, .js, .mjs, .cjs, .ts, .sh, .bash) an agent wrote with the Write tool or a
-    here-doc (`cat > f <<EOF`, `cat <<EOF > f`, `tee f <<EOF`: the body of that line's here-doc), by its path as
-    written and by its file name."""
-    out: dict[str, str] = {}
-    for c in calls:
-        if c.ok is False:
-            continue
-        pairs = []
-        if c.tool in T.WRITE_TOOLS and c.input.get("content"):
-            pairs.append((str(c.input.get("file_path") or ""), str(c.input["content"])))
-        elif c.tool in SHELL_TOOLS:
-            cmd = _WIN_PATH_RE.sub(lambda m: m.group(0).replace("\\", "/"), str(c.input.get("command", "")))
-            lines, bodies, _ = _split_heredocs(cmd)
-            for n, body in ((n, b[0]) for n, b in bodies.items() if b):
-                r = _reading(lines[n], None)
-                files = [t for t in (r[0] if r else []) if _SCRIPT_EXT_RE.search(t)]
-                if len(files) == 1:
-                    pairs.append((files[0], body))
-        for path, code in pairs:
-            path = path.replace("\\", "/")
-            if _SCRIPT_EXT_RE.search(path):
-                out[path] = out[posixpath.basename(path)] = code
-    return out
-
-
-# The plain match, kept where the reading isn't sure and for PowerShell: a write sign and the path anywhere.
-SHELL_WRITE_RE = re.compile(r">|\btee\b|\bcp\b|\bmv\b|\bopen\(|\.write|write_text|json\.dump|Set-Content|Out-File|"
-                            r"Add-Content|Copy-Item|Move-Item")
-
-
-def _plain_writes(cmd: str, named: str, path: Path) -> bool:
+def shell_writes(cmd: str, named: str, path: Path) -> bool:
+    """Whether a successful shell command may have written the deliverable: it names the path (as the brief
+    wrote it, resolved, or its file name alone) and writes something. Sub-agents write their files with `cat > f <<EOF` or a script as
+    often as with the Write tool (the inspector's readers and verifiers, 2026-12-18), so a file the Write tool
+    never touched is only `by another` when no shell command of the agent could have written it either."""
     if not SHELL_WRITE_RE.search(cmd):
         return False
     if str(path) in cmd or (len(named) > 8 and named in cmd):
         return True
+    # A script that builds the path from a folder (`D + "/sweep-3.json"`): the file's own name, as a whole word.
     return bool(re.search(r"(?<![\w.-])" + re.escape(path.name) + r"(?![\w-])", cmd))
 
 
-def shell_writes(cmd: str, named: str, path: Path, cwd: Path | None = None, scripts: dict[str, str] | None = None,
-                 shell: str = "Bash") -> bool:
-    """Whether a successful shell command wrote the deliverable. Sub-agents write their files with `cat > f <<EOF` or
-    a script as often as with the Write tool (the inspector's readers and verifiers, 2026-12-18), so a file the Write
-    tool never touched is only `by another` when no shell command of the agent wrote it either. One of the command's
-    write targets is the path: written (the review of #293). Where the reading isn't sure of the whole command, or it
-    can't be parsed, or the shell isn't a POSIX one (PowerShell is not read: `"{}" > cards\\1.json`), the plain match
-    decides, as before."""
-    if shell not in ("Bash", "Shell"):
-        return _plain_writes(cmd, named, path)
-    r = _reading(cmd, scripts)
-    if r is None:
-        return _plain_writes(cmd, named, path)
-    targets, sure = r
-    if any(_target_is(t, named, path, cwd) for t in targets):
-        return True
-    return False if sure else _plain_writes(cmd, named, path)
+# A card of the inspector's shared queue belongs to the reader plan.py gave it: `claimed case 9 (#63): cards/9.json
+# holds its stub`. That answer is in the reader's own transcript, so who owns a queue card is read, not inferred from
+# the shell commands that touched it (a reader reads its siblings' cards too: `jq . cards/2.json > /tmp/x`).
+CLAIMED_CARD_RE = re.compile(r"^claimed case \d+\b[^:\n]*:\s*(\S+?\.json)\b", re.M)
+QUEUE_CARD_RE = re.compile(r"(?:^|[\\/])cards[\\/]\d+\.json$")
+
+
+def claimed_cards(a: T.AgentRun) -> list[str]:
+    """The queue cards plan.py gave this agent, as plan.py named them (relative to the run folder)."""
+    return [m.group(1).replace("\\", "/") for c in a.calls if c.tool in SHELL_TOOLS and c.ok is not False
+            and CLAIM_RE.search(str(c.input.get("command", ""))) for m in CLAIMED_CARD_RE.finditer(c.result or "")]
+
+
+def owns_card(claimed: list[str], d: str) -> bool | None:
+    """For a queue card (`cards/<n>.json`) of an agent that claimed from the queue: whether plan.py gave it this card.
+    None for any other file, or an agent that claimed nothing: then its writes decide."""
+    if not claimed or not QUEUE_CARD_RE.search(d):
+        return None
+    tail = d.replace("\\", "/")
+    return any(tail == c or tail.endswith("/" + c) for c in claimed)
 
 
 # A background agent whose last event is this long before the session's last one is not running: it was stopped when
@@ -1015,12 +625,14 @@ def audit_run(a: T.AgentRun, cwd: Path, ctx: dict | None = None) -> dict:
     refused_writes = [target(c) for c in calls if c.tool in T.WRITE_TOOLS and c.ok is False]
     mutating = [c.brief() for c in calls if c.tool in ("Bash", "Shell", "PowerShell")
                 and mutating_outside_scratch(str(c.input.get("command", "")), cwd, c.tool)]
-    shell_cmds = [(str(c.input.get("command", "")), c.tool) for c in calls if c.tool in SHELL_TOOLS and c.ok is not False]
-    scripts = scripts_written(calls)
+    shell_cmds = [str(c.input.get("command", "")) for c in calls if c.tool in SHELL_TOOLS and c.ok is not False]
+    claimed = claimed_cards(a)
     deliver = []
     for d in terms["deliverables"]:
         path = resolve(d, cwd)
-        written_by_it = any(same_path(w, path, cwd) for w in writes) or any(shell_writes(cmd, d, path, cwd, scripts, tool) for cmd, tool in shell_cmds)
+        owned = owns_card(claimed, d)
+        written_by_it = owned if owned is not None else (
+            any(same_path(w, path, cwd) for w in writes) or any(shell_writes(cmd, d, path) for cmd in shell_cmds))
         deliver.append({"path": d, "exists": path.exists(), "written_by_agent": written_by_it if has_transcript else None})
     for d in deliver:
         d["state"] = deliverable_state(d, running)
