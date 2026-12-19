@@ -1,0 +1,3 @@
+## Planned, not built
+
+| | Any non-blank `reach_when` turns `default-on` into `conditional`, filler too (`always`, `n/a`, `none`) (factory review of #294, record review-pr-294-inspector-reach-labels--qac98, code reviewer; the skeptic ruled it a design choice) | test (inspector, `leadsio.normalize_labels`) | A lead marked `default-on` with `reach_when: "always"` is counted as `conditional`, so the per-reach counts err the other way. It follows labels.md:31 and lint L3 as written; `test_legacy_codepage.py`'s fixture uses `"always ..."` on purpose. The owner's call. | Decide whether filler counts as no condition; if so, reuse `NOT_SET`'s filler values in `normalize_labels` and L3, with rows in REACH_CASES. |
